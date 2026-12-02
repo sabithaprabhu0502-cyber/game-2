@@ -84,12 +84,14 @@
   const player = {
     x: 65,
     y: FLOOR_Y - 36,
+    previousY: FLOOR_Y - 36,
     width: 27,
     height: 36,
     hitbox: { offsetX: 0, offsetY: 0, width: 27, height: 36 },
     velocityX: 0,
     velocityY: 0,
     grounded: true,
+    landedOn: "kiln-floor",
     facing: 1,
     invulnerable: 0,
     sprite: { state: "idle", frame: 0, timer: 0 }
@@ -104,9 +106,11 @@
   function restart() {
     player.x = 65;
     player.y = FLOOR_Y - player.height;
+    player.previousY = player.y;
     player.velocityX = 0;
     player.velocityY = 0;
     player.grounded = true;
+    player.landedOn = "kiln-floor";
     player.facing = 1;
     player.invulnerable = 0;
     player.sprite.state = "idle";
@@ -135,14 +139,18 @@
     return Math.max(value - amount, target);
   }
 
-  function getPlayerHitbox() {
+  function getPlayerHitboxAt(x, y) {
     const { offsetX, offsetY, width, height } = player.hitbox;
     return {
-      left: player.x + offsetX,
-      top: player.y + offsetY,
-      right: player.x + offsetX + width,
-      bottom: player.y + offsetY + height
+      left: x + offsetX,
+      top: y + offsetY,
+      right: x + offsetX + width,
+      bottom: y + offsetY + height
     };
+  }
+
+  function getPlayerHitbox() {
+    return getPlayerHitboxAt(player.x, player.y);
   }
 
   function overlapsRect(hitbox, rect) {
@@ -150,6 +158,13 @@
       hitbox.left < rect.x + rect.width &&
       hitbox.bottom > rect.y &&
       hitbox.top < rect.y + rect.height;
+  }
+
+  function aabbIntersects(first, second) {
+    return first.left < second.right &&
+      first.right > second.left &&
+      first.top < second.bottom &&
+      first.bottom > second.top;
   }
 
   function updatePlayerAnimation(delta) {
@@ -233,7 +248,7 @@
       player.facing = 1;
     }
 
-    const previousBottom = getPlayerHitbox().bottom;
+    const previousHitbox = getPlayerHitboxAt(player.x, player.previousY);
     player.x += player.velocityX * delta;
     const leftBoundary = 34;
     const rightBoundary = WIDTH - 34 - player.width;
@@ -253,19 +268,42 @@
       player.velocityY = Math.max(0, player.velocityY);
     }
     player.grounded = false;
+    player.landedOn = null;
 
+    const currentHitbox = getPlayerHitbox();
+    let landingPlatform = null;
+    let nearestLandingDistance = Infinity;
     for (const platform of platforms) {
-      const hitbox = getPlayerHitbox();
-      const overlapsX = hitbox.right > platform.x &&
-        hitbox.left < platform.x + platform.width;
-      const crossedTop = previousBottom <= platform.y &&
-        hitbox.bottom >= platform.y;
-      if (overlapsX && crossedTop && player.velocityY >= 0) {
-        player.y = platform.y - player.hitbox.offsetY - player.hitbox.height;
-        player.velocityY = 0;
-        player.grounded = true;
+      const platformBounds = {
+        left: platform.x,
+        top: platform.y,
+        right: platform.x + platform.width,
+        bottom: platform.y + platform.height
+      };
+      const sweptBounds = {
+        left: currentHitbox.left,
+        top: previousHitbox.bottom,
+        right: currentHitbox.right,
+        bottom: currentHitbox.bottom
+      };
+      const crossedTop = previousHitbox.bottom <= platformBounds.top &&
+        currentHitbox.bottom >= platformBounds.top;
+      const landingDistance = platformBounds.top - previousHitbox.bottom;
+      if (player.velocityY >= 0 &&
+          crossedTop &&
+          landingDistance < nearestLandingDistance &&
+          aabbIntersects(sweptBounds, platformBounds)) {
+        landingPlatform = platform;
+        nearestLandingDistance = landingDistance;
       }
     }
+    if (landingPlatform) {
+      player.y = landingPlatform.y - player.hitbox.offsetY - player.hitbox.height;
+      player.velocityY = 0;
+      player.grounded = true;
+      player.landedOn = landingPlatform.id;
+    }
+    player.previousY = player.y;
     updatePlayerAnimation(delta);
 
     if (player.invulnerable > 0) {
@@ -310,9 +348,11 @@
     }
     player.x = 65;
     player.y = FLOOR_Y - player.height;
+    player.previousY = player.y;
     player.velocityX = 0;
     player.velocityY = 0;
     player.grounded = true;
+    player.landedOn = "kiln-floor";
     player.invulnerable = 1.2;
     updatePlayerAnimation(0);
   }
