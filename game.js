@@ -17,6 +17,32 @@
     { name: "COOLING", duration: 5, color: "#8fc6c3" },
     { name: "READY", duration: 3, color: "#f3d283" }
   ];
+  const SPRITE_ANIMATIONS = {
+    idle: {
+      frameDuration: 0.24,
+      frames: [
+        { bob: 0, tilt: 0, arm: 0, foot: 0 },
+        { bob: -1, tilt: -0.02, arm: -1, foot: 0 },
+        { bob: -1.5, tilt: 0, arm: 0, foot: 0 },
+        { bob: -1, tilt: 0.02, arm: 1, foot: 0 }
+      ]
+    },
+    walking: {
+      frameDuration: 0.1,
+      frames: [
+        { bob: -1, tilt: -0.04, arm: -2, foot: 2 },
+        { bob: 0, tilt: -0.01, arm: 1, foot: -1 },
+        { bob: -1, tilt: 0.04, arm: 2, foot: 2 },
+        { bob: 0, tilt: 0.01, arm: -1, foot: -1 }
+      ]
+    },
+    jumping: {
+      frames: [
+        { bob: 0, tilt: -0.1, arm: -4, foot: -2 },
+        { bob: 0, tilt: 0.07, arm: 3, foot: 2 }
+      ]
+    }
+  };
 
   const platforms = [
     { x: 45, y: FLOOR_Y, width: 870, height: 28 },
@@ -41,13 +67,15 @@
   const player = {
     x: 65,
     y: FLOOR_Y - 36,
-    width: 25,
+    width: 27,
     height: 36,
+    hitbox: { offsetX: 0, offsetY: 0, width: 27, height: 36 },
     velocityX: 0,
     velocityY: 0,
     grounded: true,
     facing: 1,
-    invulnerable: 0
+    invulnerable: 0,
+    sprite: { state: "idle", frame: 0, timer: 0 }
   };
   let gameStatus = "playing";
   let currentPhase = PHASES[0];
@@ -64,6 +92,9 @@
     player.grounded = true;
     player.facing = 1;
     player.invulnerable = 0;
+    player.sprite.state = "idle";
+    player.sprite.frame = 0;
+    player.sprite.timer = 0;
     seals.forEach((seal) => { seal.collected = false; });
     gameStatus = "playing";
     currentPhase = PHASES[0];
@@ -85,6 +116,49 @@
   function moveTowards(value, target, amount) {
     if (value < target) return Math.min(value + amount, target);
     return Math.max(value - amount, target);
+  }
+
+  function getPlayerHitbox() {
+    const { offsetX, offsetY, width, height } = player.hitbox;
+    return {
+      left: player.x + offsetX,
+      top: player.y + offsetY,
+      right: player.x + offsetX + width,
+      bottom: player.y + offsetY + height
+    };
+  }
+
+  function overlapsRect(hitbox, rect) {
+    return hitbox.right > rect.x &&
+      hitbox.left < rect.x + rect.width &&
+      hitbox.bottom > rect.y &&
+      hitbox.top < rect.y + rect.height;
+  }
+
+  function updatePlayerAnimation(delta) {
+    const nextState = !player.grounded
+      ? "jumping"
+      : Math.abs(player.velocityX) > 20
+        ? "walking"
+        : "idle";
+    const sprite = player.sprite;
+    if (sprite.state !== nextState) {
+      sprite.state = nextState;
+      sprite.frame = 0;
+      sprite.timer = 0;
+    }
+
+    if (nextState === "jumping") {
+      sprite.frame = player.velocityY < 0 ? 0 : 1;
+      return;
+    }
+
+    const animation = SPRITE_ANIMATIONS[nextState];
+    sprite.timer += delta;
+    while (sprite.timer >= animation.frameDuration) {
+      sprite.timer -= animation.frameDuration;
+      sprite.frame = (sprite.frame + 1) % animation.frames.length;
+    }
   }
 
   window.addEventListener("keydown", (event) => {
@@ -142,7 +216,7 @@
       player.facing = 1;
     }
 
-    const previousBottom = player.y + player.height;
+    const previousBottom = getPlayerHitbox().bottom;
     player.x += player.velocityX * delta;
     const leftBoundary = 34;
     const rightBoundary = WIDTH - 34 - player.width;
@@ -156,57 +230,57 @@
 
     player.velocityY += GRAVITY * delta;
     player.y += player.velocityY * delta;
-    if (player.y < 34) {
-      player.y = 34;
+    const movedHitbox = getPlayerHitbox();
+    if (movedHitbox.top < 34) {
+      player.y = 34 - player.hitbox.offsetY;
       player.velocityY = Math.max(0, player.velocityY);
     }
     player.grounded = false;
 
     for (const platform of platforms) {
-      const overlapsX = player.x + player.width > platform.x &&
-        player.x < platform.x + platform.width;
+      const hitbox = getPlayerHitbox();
+      const overlapsX = hitbox.right > platform.x &&
+        hitbox.left < platform.x + platform.width;
       const crossedTop = previousBottom <= platform.y &&
-        player.y + player.height >= platform.y;
+        hitbox.bottom >= platform.y;
       if (overlapsX && crossedTop && player.velocityY >= 0) {
-        player.y = platform.y - player.height;
+        player.y = platform.y - player.hitbox.offsetY - player.hitbox.height;
         player.velocityY = 0;
         player.grounded = true;
       }
     }
+    updatePlayerAnimation(delta);
 
     if (player.invulnerable > 0) {
       player.invulnerable = Math.max(0, player.invulnerable - delta);
     }
     if (currentPhase.name === "FIRING" && player.invulnerable === 0) {
-      const inHotShaft = shafts.some((shaft) =>
-        player.x + player.width > shaft.x + 7 &&
-        player.x < shaft.x + shaft.width - 7 &&
-        player.y + player.height > 112 &&
-        player.y < FLOOR_Y
-      );
+      const inHotShaft = shafts.some((shaft) => overlapsRect(
+        getPlayerHitbox(),
+        { x: shaft.x + 7, y: 112, width: shaft.width - 14, height: FLOOR_Y - 112 }
+      ));
       if (inHotShaft) {
         loseLife();
         return;
       }
     }
 
-    if (player.y > HEIGHT + 30) {
+    if (getPlayerHitbox().top > HEIGHT + 30) {
       loseLife();
       return;
     }
 
     for (const seal of seals) {
-      if (!seal.collected &&
-          player.x < seal.x + 14 && player.x + player.width > seal.x - 14 &&
-          player.y < seal.y + 14 && player.y + player.height > seal.y - 14) {
+      if (!seal.collected && overlapsRect(
+        getPlayerHitbox(),
+        { x: seal.x - 14, y: seal.y - 14, width: 28, height: 28 }
+      )) {
         seal.collected = true;
       }
     }
 
     const allSealsCollected = seals.every((seal) => seal.collected);
-    if (allSealsCollected &&
-        player.x + player.width > exit.x && player.x < exit.x + exit.width &&
-        player.y + player.height > exit.y && player.y < exit.y + exit.height) {
+    if (allSealsCollected && overlapsRect(getPlayerHitbox(), exit)) {
       gameStatus = "won";
     }
   }
@@ -223,6 +297,7 @@
     player.velocityY = 0;
     player.grounded = true;
     player.invulnerable = 1.2;
+    updatePlayerAnimation(0);
   }
 
   function drawBackground() {
@@ -400,14 +475,34 @@
     if (player.invulnerable > 0 && Math.floor(animationTime * 12) % 2 === 0) return;
     const x = player.x;
     const y = player.y;
+    const animation = SPRITE_ANIMATIONS[player.sprite.state];
+    const frame = animation.frames[player.sprite.frame];
+
     ctx.save();
-    ctx.translate(x + player.width / 2, y);
+    ctx.translate(
+      x + player.width / 2,
+      y + player.height / 2 + frame.bob
+    );
+    ctx.rotate(frame.tilt);
     ctx.scale(player.facing, 1);
+    ctx.translate(0, -player.height / 2);
 
     ctx.fillStyle = "#1d1215";
     ctx.beginPath();
-    ctx.ellipse(0, player.height - 1, 13, 3, 0, 0, Math.PI * 2);
+    const footOffset = frame.foot * 0.4;
+    ctx.ellipse(-5, 33 + footOffset, 4, 1.8, 0, 0, Math.PI * 2);
+    ctx.ellipse(5, 33 - footOffset, 4, 1.8, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.strokeStyle = "#a85d43";
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-8, 20);
+    ctx.lineTo(-12, 23 + frame.arm);
+    ctx.moveTo(8, 20);
+    ctx.lineTo(12, 23 - frame.arm);
+    ctx.stroke();
 
     const clay = ctx.createLinearGradient(-12, 8, 12, 31);
     clay.addColorStop(0, "#f2a66e");
