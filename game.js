@@ -73,6 +73,11 @@
     { id: "clay-jar", x: 650, y: 303, width: 23, height: 31, neck: 12, color: "#ba7051", pattern: "dots" },
     { id: "kiln-amphora", x: 875, y: FLOOR_Y, width: 31, height: 43, neck: 13, color: "#8d727d", pattern: "bands" }
   ];
+  const hypsometerNodes = [
+    { id: "node-a", label: "Node A", letter: "A", x: 364, y: 351, width: 32, height: 34, interactionRadius: 58, reading: "3.4 m", activated: false, calibrated: false, measured: false, result: null },
+    { id: "node-b", label: "Node B", letter: "B", x: 620, y: 264, width: 32, height: 34, interactionRadius: 58, reading: "5.8 m", activated: false, calibrated: false, measured: false, result: null },
+    { id: "node-c", label: "Node C", letter: "C", x: 779, y: 177, width: 32, height: 34, interactionRadius: 58, reading: "8.1 m", activated: false, calibrated: false, measured: false, result: null }
+  ];
   const seals = [
     { x: 190, y: 446, collected: false },
     { x: 472, y: 359, collected: false },
@@ -116,6 +121,12 @@
     player.sprite.state = "idle";
     player.sprite.frame = 0;
     player.sprite.timer = 0;
+    hypsometerNodes.forEach((node) => {
+      node.activated = false;
+      node.calibrated = false;
+      node.measured = false;
+      node.result = null;
+    });
     seals.forEach((seal) => { seal.collected = false; });
     gameStatus = "playing";
     currentPhase = PHASES[0];
@@ -131,6 +142,39 @@
     if (player.grounded) {
       player.velocityY = JUMP_FORCE;
       player.grounded = false;
+    }
+  }
+
+  function getNearbyHypsometerNode() {
+    const playerX = player.x + player.width / 2;
+    const playerY = player.y + player.height / 2;
+    let nearestNode = null;
+    let nearestDistance = Infinity;
+
+    hypsometerNodes.forEach((node) => {
+      const nodeX = node.x + node.width / 2;
+      const nodeY = node.y + node.height / 2;
+      const distance = Math.hypot(playerX - nodeX, playerY - nodeY);
+      if (distance <= node.interactionRadius && distance < nearestDistance) {
+        nearestNode = node;
+        nearestDistance = distance;
+      }
+    });
+    return nearestNode;
+  }
+
+  function interactWithNearestHypsometerNode() {
+    if (gameStatus !== "playing") return;
+    const node = getNearbyHypsometerNode();
+    if (!node) return;
+
+    if (!node.activated) {
+      node.activated = true;
+    } else if (!node.calibrated) {
+      node.calibrated = true;
+    } else if (!node.measured) {
+      node.measured = true;
+      node.result = node.reading;
     }
   }
 
@@ -201,6 +245,9 @@
     keys.add(key);
     if (key === " " || key === "arrowup" || key === "w") {
       if (!event.repeat) jump();
+    }
+    if (key === "e" && !event.repeat) {
+      interactWithNearestHypsometerNode();
     }
     if (key === "r") restart();
   });
@@ -590,6 +637,83 @@
     });
   }
 
+  function drawHypsometerNodes() {
+    hypsometerNodes.forEach((node) => {
+      const statusColor = node.measured
+        ? "#8fc6c3"
+        : node.calibrated
+          ? "#f3d283"
+          : node.activated
+            ? "#f39b5d"
+            : "#a98569";
+      const { x, y, width, height } = node;
+
+      ctx.fillStyle = "#20171a";
+      ctx.fillRect(x, y, width, height);
+      ctx.fillStyle = "#6e4939";
+      ctx.fillRect(x + 2, y + 2, width - 4, height - 4);
+      ctx.strokeStyle = "#e2b77f";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 2.5, y + 2.5, width - 5, height - 5);
+
+      ctx.fillStyle = "#281d20";
+      ctx.fillRect(x + 7, y + 6, width - 10, 13);
+      ctx.fillStyle = statusColor;
+      ctx.font = "bold 7px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(node.measured ? node.result : "HYP", x + 18, y + 12.5);
+
+      ctx.fillStyle = statusColor;
+      ctx.fillRect(x + 5, y + 7, 2, height - 14);
+      ctx.fillStyle = "#f4dfbf";
+      ctx.font = "bold 10px Georgia, serif";
+      ctx.fillText(node.letter, x + width / 2 + 1, y + 26);
+
+      ctx.fillStyle = statusColor;
+      ctx.beginPath();
+      ctx.arc(x + width - 5, y + height - 5, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#f0d7b8";
+      ctx.font = "9px Segoe UI, sans-serif";
+      ctx.fillText(node.label, x + width / 2, y - 7);
+    });
+    ctx.textAlign = "left";
+  }
+
+  function drawHypsometerPrompt() {
+    const node = getNearbyHypsometerNode();
+    if (!node) return;
+
+    let message;
+    if (node.measured) {
+      message = `${node.label}  ${node.result}  MEASURED`;
+    } else if (node.calibrated) {
+      message = `E  MEASURE ${node.label}`;
+    } else if (node.activated) {
+      message = `E  CALIBRATE ${node.label}`;
+    } else {
+      message = `E  ACTIVATE ${node.label}`;
+    }
+
+    ctx.save();
+    ctx.font = "bold 11px Segoe UI, sans-serif";
+    const boxWidth = ctx.measureText(message).width + 18;
+    const x = Math.max(36, Math.min(WIDTH - 36 - boxWidth, node.x + node.width / 2 - boxWidth / 2));
+    const y = Math.max(108, node.y - 48);
+    ctx.fillStyle = "#1b1217eF";
+    ctx.fillRect(x, y, boxWidth, 24);
+    ctx.strokeStyle = node.measured ? "#8fc6c3" : "#f3d283";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, boxWidth - 1, 23);
+    ctx.fillStyle = node.measured ? "#8fc6c3" : "#f7e6cb";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(message, x + boxWidth / 2, y + 12);
+    ctx.restore();
+  }
+
   function drawSeal(seal, index) {
     if (seal.collected) return;
     const bob = Math.sin(animationTime * 3 + index) * 4;
@@ -802,9 +926,11 @@
     drawBackground();
     drawPlatforms();
     drawPotteryObjects();
+    drawHypsometerNodes();
     drawExit();
     seals.forEach(drawSeal);
     drawPlayer();
+    drawHypsometerPrompt();
     drawHud();
     drawOverlay();
   }
