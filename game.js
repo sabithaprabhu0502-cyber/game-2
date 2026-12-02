@@ -74,9 +74,42 @@
     { id: "kiln-amphora", x: 875, y: FLOOR_Y, width: 31, height: 43, neck: 13, color: "#8d727d", pattern: "bands" }
   ];
   const hypsometerNodes = [
-    { id: "node-a", label: "Node A", letter: "A", x: 364, y: 351, width: 32, height: 34, interactionRadius: 58, reading: "3.4 m", activated: false, calibrated: false, measured: false, result: null },
-    { id: "node-b", label: "Node B", letter: "B", x: 620, y: 264, width: 32, height: 34, interactionRadius: 58, reading: "5.8 m", activated: false, calibrated: false, measured: false, result: null },
-    { id: "node-c", label: "Node C", letter: "C", x: 779, y: 177, width: 32, height: 34, interactionRadius: 58, reading: "8.1 m", activated: false, calibrated: false, measured: false, result: null }
+    {
+      id: "node-a", label: "Node A", letter: "A", x: 364, y: 351,
+      width: 32, height: 34, interactionRadius: 58,
+      activated: false, calibrated: false, measured: false, result: null,
+      tube: {
+        active: false, temperature: 20, targetTemperature: 82, heatRate: 18,
+        pressureReading: 980, targetPressure: 1005, ambientPressure: 980,
+        pressureRate: 14, boilingPoint: 72, boiling: false, stabilized: false,
+        stabilizationProgress: 0, stabilizationTimer: 0,
+        stabilizationDuration: 1.4, liquidLevel: 0.12
+      }
+    },
+    {
+      id: "node-b", label: "Node B", letter: "B", x: 620, y: 264,
+      width: 32, height: 34, interactionRadius: 58,
+      activated: false, calibrated: false, measured: false, result: null,
+      tube: {
+        active: false, temperature: 20, targetTemperature: 96, heatRate: 19,
+        pressureReading: 980, targetPressure: 1016, ambientPressure: 980,
+        pressureRate: 15, boilingPoint: 84, boiling: false, stabilized: false,
+        stabilizationProgress: 0, stabilizationTimer: 0,
+        stabilizationDuration: 1.6, liquidLevel: 0.12
+      }
+    },
+    {
+      id: "node-c", label: "Node C", letter: "C", x: 779, y: 177,
+      width: 32, height: 34, interactionRadius: 58,
+      activated: false, calibrated: false, measured: false, result: null,
+      tube: {
+        active: false, temperature: 20, targetTemperature: 108, heatRate: 20,
+        pressureReading: 980, targetPressure: 1032, ambientPressure: 980,
+        pressureRate: 16, boilingPoint: 96, boiling: false, stabilized: false,
+        stabilizationProgress: 0, stabilizationTimer: 0,
+        stabilizationDuration: 1.8, liquidLevel: 0.12
+      }
+    }
   ];
   const seals = [
     { x: 190, y: 446, collected: false },
@@ -126,6 +159,14 @@
       node.calibrated = false;
       node.measured = false;
       node.result = null;
+      node.tube.active = false;
+      node.tube.temperature = 20;
+      node.tube.pressureReading = node.tube.ambientPressure;
+      node.tube.boiling = false;
+      node.tube.stabilized = false;
+      node.tube.stabilizationProgress = 0;
+      node.tube.stabilizationTimer = 0;
+      node.tube.liquidLevel = 0.12;
     });
     seals.forEach((seal) => { seal.collected = false; });
     gameStatus = "playing";
@@ -170,12 +211,57 @@
 
     if (!node.activated) {
       node.activated = true;
-    } else if (!node.calibrated) {
+      node.tube.active = true;
+    } else if (node.tube.stabilized && !node.calibrated) {
       node.calibrated = true;
-    } else if (!node.measured) {
+    } else if (node.tube.stabilized && node.calibrated && !node.measured) {
       node.measured = true;
-      node.result = node.reading;
+      node.result = `${node.tube.pressureReading.toFixed(1)} hPa`;
     }
+  }
+
+  function updateHypsometerTube(tube, delta) {
+    if (!tube.active || tube.stabilized) return;
+
+    tube.temperature = moveTowards(
+      tube.temperature,
+      tube.targetTemperature,
+      tube.heatRate * delta
+    );
+    const temperatureProgress =
+      (tube.temperature - 20) / (tube.targetTemperature - 20);
+    const pressureTarget = tube.ambientPressure +
+      (tube.targetPressure - tube.ambientPressure) * temperatureProgress;
+    tube.pressureReading = moveTowards(
+      tube.pressureReading,
+      pressureTarget,
+      tube.pressureRate * delta
+    );
+    tube.boiling = tube.temperature >= tube.boilingPoint;
+
+    const temperatureSettled = tube.temperature >= tube.targetTemperature - 0.05;
+    const pressureSettled = Math.abs(tube.pressureReading - tube.targetPressure) < 0.25;
+    const isReadyToSettle = temperatureSettled && pressureSettled;
+    if (isReadyToSettle) {
+      tube.stabilizationTimer += delta;
+    } else {
+      tube.stabilizationTimer = 0;
+    }
+
+    const pressureProgress = Math.max(0, Math.min(
+      1,
+      (tube.pressureReading - tube.ambientPressure) /
+        (tube.targetPressure - tube.ambientPressure)
+    ));
+    const warmupProgress = Math.max(0, Math.min(1, Math.min(temperatureProgress, pressureProgress)));
+    const holdProgress = Math.min(1, tube.stabilizationTimer / tube.stabilizationDuration);
+    tube.stabilizationProgress = isReadyToSettle
+      ? 0.75 + holdProgress * 0.25
+      : warmupProgress * 0.75;
+    tube.stabilized = isReadyToSettle && holdProgress >= 1;
+    if (tube.stabilized) tube.boiling = false;
+
+    tube.liquidLevel = Math.max(0.12, Math.min(0.88, 0.12 + pressureProgress * 0.72));
   }
 
   function moveTowards(value, target, amount) {
@@ -271,6 +357,7 @@
     animationTime += delta;
     if (gameStatus !== "playing") return;
     updatePhase(delta);
+    hypsometerNodes.forEach((node) => updateHypsometerTube(node.tube, delta));
 
     const movingLeft = keys.has("a") || keys.has("arrowleft");
     const movingRight = keys.has("d") || keys.has("arrowright");
@@ -639,14 +726,58 @@
 
   function drawHypsometerNodes() {
     hypsometerNodes.forEach((node) => {
-      const statusColor = node.measured
-        ? "#8fc6c3"
-        : node.calibrated
-          ? "#f3d283"
-          : node.activated
-            ? "#f39b5d"
-            : "#a98569";
+      const tube = node.tube;
+      let statusColor = "#a98569";
+      if (node.activated) statusColor = "#f39b5d";
+      if (tube.boiling) statusColor = "#ff7551";
+      if (node.calibrated) statusColor = "#f3d283";
+      if (tube.stabilized || node.measured) statusColor = "#8fc6c3";
       const { x, y, width, height } = node;
+      const tubeWidth = 8;
+      const tubeHeight = 40;
+      const tubeX = x + width / 2 - tubeWidth / 2;
+      const tubeY = y - tubeHeight - 4;
+      const liquidHeight = (tubeHeight - 4) * tube.liquidLevel;
+
+      ctx.fillStyle = "#b17b50";
+      ctx.fillRect(x + width / 2 - 1, y - 4, 2, 5);
+      ctx.fillStyle = "#20171a";
+      ctx.fillRect(tubeX - 2, tubeY - 2, tubeWidth + 4, tubeHeight + 4);
+      ctx.fillStyle = "#31413e";
+      ctx.fillRect(tubeX, tubeY, tubeWidth, tubeHeight);
+      ctx.fillStyle = tube.boiling ? "#ef7048" : tube.stabilized ? "#78c5b7" : "#7ea8a1";
+      ctx.fillRect(
+        tubeX + 2,
+        tubeY + tubeHeight - 2 - liquidHeight,
+        tubeWidth - 4,
+        liquidHeight
+      );
+      ctx.strokeStyle = "#dfbd8c";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tubeX - 1.5, tubeY - 1.5, tubeWidth + 3, tubeHeight + 3);
+      for (let tick = 0; tick < 4; tick++) {
+        const tickY = tubeY + 6 + tick * 8;
+        ctx.strokeStyle = "#efdbbb";
+        ctx.beginPath();
+        ctx.moveTo(tubeX - 4, tickY);
+        ctx.lineTo(tubeX - 1, tickY);
+        ctx.stroke();
+      }
+      if (tube.boiling) {
+        ctx.fillStyle = "#ffe0a6";
+        for (let bubble = 0; bubble < 3; bubble++) {
+          const bubbleOffset = (animationTime * 14 + bubble * 9) % Math.max(5, liquidHeight);
+          ctx.beginPath();
+          ctx.arc(
+            tubeX + 3 + (bubble % 2) * 2,
+            tubeY + tubeHeight - 2 - bubbleOffset,
+            1,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+        }
+      }
 
       ctx.fillStyle = "#20171a";
       ctx.fillRect(x, y, width, height);
@@ -659,10 +790,17 @@
       ctx.fillStyle = "#281d20";
       ctx.fillRect(x + 7, y + 6, width - 10, 13);
       ctx.fillStyle = statusColor;
-      ctx.font = "bold 7px Consolas, monospace";
+      ctx.font = "bold 6px Consolas, monospace";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(node.measured ? node.result : "HYP", x + 18, y + 12.5);
+      const tubeDisplay = node.measured
+        ? Math.round(tube.pressureReading).toString()
+        : tube.stabilized
+          ? "STABLE"
+          : tube.active
+            ? `${Math.round(tube.temperature)}C`
+            : "IDLE";
+      ctx.fillText(tubeDisplay, x + 18, y + 12.5);
 
       ctx.fillStyle = statusColor;
       ctx.fillRect(x + 5, y + 7, 2, height - 14);
@@ -677,7 +815,17 @@
 
       ctx.fillStyle = "#f0d7b8";
       ctx.font = "9px Segoe UI, sans-serif";
-      ctx.fillText(node.label, x + width / 2, y - 7);
+      ctx.fillText(node.label, x + width / 2, tubeY - 8);
+
+      ctx.fillStyle = "#49332d";
+      ctx.fillRect(x + 5, y + height - 4, width - 10, 2);
+      ctx.fillStyle = statusColor;
+      ctx.fillRect(
+        x + 5,
+        y + height - 4,
+        (width - 10) * tube.stabilizationProgress,
+        2
+      );
     });
     ctx.textAlign = "left";
   }
@@ -689,6 +837,9 @@
     let message;
     if (node.measured) {
       message = `${node.label}  ${node.result}  MEASURED`;
+    } else if (node.activated && !node.tube.stabilized) {
+      const state = node.tube.boiling ? "BOILING" : "STABILIZING";
+      message = `${node.label}  ${state}  ${Math.round(node.tube.stabilizationProgress * 100)}%`;
     } else if (node.calibrated) {
       message = `E  MEASURE ${node.label}`;
     } else if (node.activated) {
@@ -700,8 +851,12 @@
     ctx.save();
     ctx.font = "bold 11px Segoe UI, sans-serif";
     const boxWidth = ctx.measureText(message).width + 18;
-    const x = Math.max(36, Math.min(WIDTH - 36 - boxWidth, node.x + node.width / 2 - boxWidth / 2));
-    const y = Math.max(108, node.y - 48);
+    const rightX = node.x + node.width + 8;
+    const preferredX = rightX + boxWidth <= WIDTH - 36
+      ? rightX
+      : node.x - boxWidth - 8;
+    const x = Math.max(36, Math.min(WIDTH - 36 - boxWidth, preferredX));
+    const y = node.y + node.height / 2 - 12;
     ctx.fillStyle = "#1b1217eF";
     ctx.fillRect(x, y, boxWidth, 24);
     ctx.strokeStyle = node.measured ? "#8fc6c3" : "#f3d283";
