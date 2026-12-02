@@ -80,6 +80,7 @@
     {
       id: "node-a", label: "Node A", letter: "A", x: 364, y: 351,
       width: 32, height: 34, interactionRadius: 58,
+      elevation: 2.4, elevationReading: null,
       activated: false, calibrated: false, measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 82, heatRate: 18,
@@ -92,6 +93,7 @@
     {
       id: "node-b", label: "Node B", letter: "B", x: 620, y: 264,
       width: 32, height: 34, interactionRadius: 58,
+      elevation: 5.1, elevationReading: null,
       activated: false, calibrated: false, measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 96, heatRate: 19,
@@ -104,6 +106,7 @@
     {
       id: "node-c", label: "Node C", letter: "C", x: 779, y: 177,
       width: 32, height: 34, interactionRadius: 58,
+      elevation: 7.8, elevationReading: null,
       activated: false, calibrated: false, measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 108, heatRate: 20,
@@ -143,6 +146,7 @@
   let currentTemperature = 650;
   let targetTemperature = currentPhase.targetTemperature;
   let temperatureStability = 0;
+  let comparisonVisible = false;
   let lives = 3;
   let lastFrame = 0;
   let animationTime = 0;
@@ -165,6 +169,7 @@
       node.calibrated = false;
       node.measured = false;
       node.result = null;
+      node.elevationReading = null;
       node.tube.active = false;
       node.tube.temperature = 20;
       node.tube.pressureReading = node.tube.ambientPressure;
@@ -181,6 +186,7 @@
     currentTemperature = 650;
     targetTemperature = currentPhase.targetTemperature;
     temperatureStability = 0;
+    comparisonVisible = false;
     lives = 3;
   }
 
@@ -228,6 +234,7 @@
     } else if (node.tube.stabilized && node.calibrated && !node.measured) {
       node.measured = true;
       node.result = `${node.tube.pressureReading.toFixed(1)} hPa`;
+      node.elevationReading = node.elevation;
     }
   }
 
@@ -345,6 +352,9 @@
     }
     if (key === "e" && !event.repeat) {
       interactWithNearestHypsometerNode();
+    }
+    if (key === "c" && !event.repeat) {
+      comparisonVisible = !comparisonVisible;
     }
     if (key === "r") restart();
   });
@@ -903,6 +913,79 @@
     ctx.restore();
   }
 
+  function drawElevationComparison() {
+    if (!comparisonVisible) return;
+
+    const panel = { x: 250, y: 164, width: 460, height: 300 };
+    ctx.fillStyle = "#160f16ed";
+    ctx.fillRect(panel.x, panel.y, panel.width, panel.height);
+    ctx.strokeStyle = "#d49a69";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(panel.x + 1, panel.y + 1, panel.width - 2, panel.height - 2);
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ffe5bf";
+    ctx.font = "bold 20px Georgia, serif";
+    ctx.fillText("ELEVATION COMPARISON", panel.x + 22, panel.y + 30);
+    ctx.fillStyle = "#c9ab91";
+    ctx.font = "12px Segoe UI, sans-serif";
+    ctx.fillText("Recorded node elevations", panel.x + 22, panel.y + 52);
+
+    hypsometerNodes.forEach((node, index) => {
+      const rowY = panel.y + 88 + index * 27;
+      ctx.fillStyle = node.elevationReading === null ? "#a98569" : "#8fc6c3";
+      ctx.font = "bold 13px Segoe UI, sans-serif";
+      ctx.fillText(node.label, panel.x + 24, rowY);
+      ctx.textAlign = "right";
+      ctx.fillStyle = node.elevationReading === null ? "#876f61" : "#f7e6cb";
+      ctx.fillText(
+        node.elevationReading === null
+          ? "Not measured"
+          : `${node.elevationReading.toFixed(1)} m`,
+        panel.x + panel.width - 24,
+        rowY
+      );
+      ctx.textAlign = "left";
+    });
+
+    ctx.strokeStyle = "#8b6653";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(panel.x + 22, panel.y + 177);
+    ctx.lineTo(panel.x + panel.width - 22, panel.y + 177);
+    ctx.stroke();
+    ctx.fillStyle = "#ffe5bf";
+    ctx.font = "bold 13px Segoe UI, sans-serif";
+    ctx.fillText("PAIRWISE DIFFERENCES", panel.x + 24, panel.y + 199);
+
+    const pairs = [
+      [hypsometerNodes[0], hypsometerNodes[1]],
+      [hypsometerNodes[1], hypsometerNodes[2]],
+      [hypsometerNodes[0], hypsometerNodes[2]]
+    ];
+    pairs.forEach((pair, index) => {
+      const [first, second] = pair;
+      const hasBothReadings =
+        first.elevationReading !== null && second.elevationReading !== null;
+      const difference = hasBothReadings
+        ? `${Math.abs(first.elevationReading - second.elevationReading).toFixed(1)} m`
+        : "Awaiting readings";
+      const rowY = panel.y + 225 + index * 20;
+      ctx.fillStyle = "#d7bca2";
+      ctx.font = "12px Segoe UI, sans-serif";
+      ctx.fillText(`${first.letter} - ${second.letter}`, panel.x + 24, rowY);
+      ctx.textAlign = "right";
+      ctx.fillStyle = hasBothReadings ? "#8fc6c3" : "#876f61";
+      ctx.fillText(difference, panel.x + panel.width - 24, rowY);
+      ctx.textAlign = "left";
+    });
+
+    ctx.fillStyle = "#a98569";
+    ctx.font = "11px Segoe UI, sans-serif";
+    ctx.fillText("Press C to close", panel.x + 24, panel.y + panel.height - 16);
+  }
+
   function drawSeal(seal, index) {
     if (seal.collected) return;
     const bob = Math.sin(animationTime * 3 + index) * 4;
@@ -1156,6 +1239,7 @@
     drawHypsometerPrompt();
     drawHud();
     drawOverlay();
+    drawElevationComparison();
   }
 
   function frame(timestamp) {
