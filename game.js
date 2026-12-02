@@ -14,6 +14,7 @@
   const KILN_TEMPERATURE_MIN = 600;
   const KILN_TEMPERATURE_MAX = 1050;
   const REQUIRED_TEMPERATURE_STABILITY = 0.72;
+  const REQUIRED_TARGET_VISIBILITY = 0.58;
   const PHASES = [
     { name: "WARMING", duration: 5, color: "#f29b55", targetTemperature: 780 },
     { name: "FIRING", duration: 4, color: "#ff634b", targetTemperature: 930 },
@@ -104,6 +105,7 @@
       id: "node-a", label: "Node A", letter: "A", x: 364, y: 351,
       width: 32, height: 34, interactionRadius: 58,
       elevation: 2.4, elevationReading: null,
+      indicatorVisibility: 1,
       activated: false, calibrated: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
       measured: false, result: null,
@@ -119,6 +121,7 @@
       id: "node-b", label: "Node B", letter: "B", x: 620, y: 264,
       width: 32, height: 34, interactionRadius: 58,
       elevation: 5.1, elevationReading: null,
+      indicatorVisibility: 1,
       activated: false, calibrated: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
       measured: false, result: null,
@@ -134,6 +137,7 @@
       id: "node-c", label: "Node C", letter: "C", x: 779, y: 177,
       width: 32, height: 34, interactionRadius: 58,
       elevation: 7.8, elevationReading: null,
+      indicatorVisibility: 1,
       activated: false, calibrated: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
       measured: false, result: null,
@@ -147,10 +151,12 @@
     }
   ];
   const fog = {
-    density: 0.62,
+    density: 0.12,
+    maximumDensity: 0.62,
+    densityGrowthRate: 0.018,
     direction: 1,
     speed: 9,
-    visibility: 0.12,
+    visibility: 0.94,
     particles: Array.from({ length: 24 }, (_, index) => {
       const node = hypsometerNodes[index % hypsometerNodes.length];
       return {
@@ -292,6 +298,7 @@
         node.calibrated &&
         !node.measured &&
         !node.measuring) {
+      if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) return;
       node.measuring = true;
       node.measurementProgress = 0;
     }
@@ -363,6 +370,7 @@
       node.measurementProgress = 0;
       return;
     }
+    if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) return;
 
     node.measurementProgress = Math.min(1, node.measurementProgress + delta / 1.1);
     if (node.measurementProgress >= 1) {
@@ -494,7 +502,11 @@
   }
 
   function updateFog(delta) {
-    fog.visibility = Math.min(0.78, fog.visibility + delta * 0.025);
+    fog.density = Math.min(
+      fog.maximumDensity,
+      fog.density + fog.densityGrowthRate * delta
+    );
+    fog.visibility = 1 - fog.density * 0.52;
     fog.particles.forEach((particle) => {
       particle.x += fog.direction * fog.speed * particle.speedFactor * delta;
       particle.y += Math.sin(animationTime * 0.35 + particle.phase) * 1.2 * delta;
@@ -507,6 +519,33 @@
     });
   }
 
+  function updateTargetVisibility(delta) {
+    hypsometerNodes.forEach((node) => {
+      const targetX = node.x + node.width / 2;
+      const targetY = node.y + node.height / 2;
+      let localFogOcclusion = 0;
+
+      fog.particles.forEach((particle) => {
+        const normalizedX = (targetX - particle.x) / (particle.radius * 1.55);
+        const normalizedY = (targetY - particle.y) / (particle.radius * 0.62);
+        const distance = Math.hypot(normalizedX, normalizedY);
+        if (distance < 1) {
+          localFogOcclusion += (1 - distance) *
+            particle.opacity *
+            fog.density *
+            1.2;
+        }
+      });
+
+      const targetVisibility = Math.max(0, fog.visibility - localFogOcclusion);
+      node.indicatorVisibility = moveTowards(
+        node.indicatorVisibility,
+        targetVisibility,
+        delta * 1.5
+      );
+    });
+  }
+
   function update(delta) {
     animationTime += delta;
     thermalWarningTimer = Math.max(0, thermalWarningTimer - delta);
@@ -516,6 +555,7 @@
     updateKilnTemperature(delta);
     updateThermalCracks(delta);
     updateFog(delta);
+    updateTargetVisibility(delta);
     hypsometerNodes.forEach((node) => {
       updateHypsometerTube(node.tube, delta);
       updateNodeCalibration(node, delta);
@@ -926,7 +966,7 @@
 
   function drawFog() {
     fog.particles.forEach((particle) => {
-      const alpha = fog.density * fog.visibility * particle.opacity;
+      const alpha = (1 - fog.visibility) * particle.opacity * 2;
       const gradient = ctx.createRadialGradient(
         particle.x,
         particle.y,
@@ -1126,6 +1166,8 @@
     let message;
     if (node.measured) {
       message = `${node.label}  ${node.result}  MEASURED`;
+    } else if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) {
+      message = `LOW VISIBILITY  ${Math.round(node.indicatorVisibility * 100)}% - WAIT`;
     } else if (node.activated && !node.tube.stabilized) {
       const state = node.tube.boiling ? "BOILING" : "STABILIZING";
       message = `${node.label}  ${state}  ${Math.round(node.tube.stabilizationProgress * 100)}%`;
@@ -1159,10 +1201,20 @@
     const y = node.y + node.height / 2 - 12;
     ctx.fillStyle = "#1b1217eF";
     ctx.fillRect(x, y, boxWidth, 24);
-    ctx.strokeStyle = node.measured ? "#8fc6c3" : "#f3d283";
+    const lowVisibility = node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY &&
+      !node.measured;
+    ctx.strokeStyle = node.measured
+      ? "#8fc6c3"
+      : lowVisibility
+        ? "#ff7551"
+        : "#f3d283";
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, boxWidth - 1, 23);
-    ctx.fillStyle = node.measured ? "#8fc6c3" : "#f7e6cb";
+    ctx.fillStyle = node.measured
+      ? "#8fc6c3"
+      : lowVisibility
+        ? "#ff9a76"
+        : "#f7e6cb";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(message, x + boxWidth / 2, y + 12);
@@ -1205,10 +1257,15 @@
       INCORRECT: "#ff7551",
       INCOMPLETE: "#f3d283",
       MEASURING: "#f3d283",
+      "VIS OK": "#8fc6c3",
+      "VIS LOW": "#ff7551",
       STABLE: "#8fc6c3",
       SETTLING: "#f3d283"
     };
-    ctx.fillStyle = colors[status] || "#f3d283";
+    const indicatorColor = status.startsWith("LOW VIS")
+      ? colors["VIS LOW"]
+      : colors[status] || "#f3d283";
+    ctx.fillStyle = indicatorColor;
     ctx.beginPath();
     ctx.arc(x, y, 4, 0, Math.PI * 2);
     ctx.fill();
@@ -1249,6 +1306,14 @@
       panel.x + 370,
       panel.y + 66
     );
+    const lowestTargetVisibility = Math.min(
+      ...hypsometerNodes.map((node) => node.indicatorVisibility)
+    );
+    drawMeasurementIndicator(
+      lowestTargetVisibility >= REQUIRED_TARGET_VISIBILITY ? "VIS OK" : "VIS LOW",
+      panel.x + 450,
+      panel.y + 66
+    );
 
     const temperatureProgress = Math.max(0, Math.min(
       1,
@@ -1281,13 +1346,18 @@
     ctx.fillText("ELEV", panel.x + 95, headerY);
     ctx.fillText("PRESSURE", panel.x + 148, headerY);
     ctx.fillText("CALIBRATION", panel.x + 221, headerY);
+    ctx.fillText("VIS", panel.x + 316, headerY);
     ctx.fillText("STATUS", panel.x + 357, headerY);
 
     hypsometerNodes.forEach((node, index) => {
       const rowY = panel.y + 128 + index * 24;
-      const status = node.measuring
-        ? `MEASURING ${Math.round(node.measurementProgress * 100)}%`
-        : getNodeMeasurementStatus(node);
+      const lowVisibility = node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY &&
+        !node.measured;
+      const status = lowVisibility
+        ? `LOW VIS ${Math.round(node.indicatorVisibility * 100)}%`
+        : node.measuring
+          ? `MEASURING ${Math.round(node.measurementProgress * 100)}%`
+          : getNodeMeasurementStatus(node);
       ctx.fillStyle = "#f7e6cb";
       ctx.font = "bold 11px Segoe UI, sans-serif";
       ctx.fillText(node.label, panel.x + 22, rowY);
@@ -1313,6 +1383,12 @@
       ctx.fillStyle = "#d7bca2";
       ctx.font = "9px Segoe UI, sans-serif";
       ctx.fillText(`${Math.round(node.calibrationProgress * 100)}%`, progressX + 71, rowY);
+      ctx.fillStyle = lowVisibility ? "#ff9a76" : "#d7bca2";
+      ctx.fillText(
+        `${Math.round(node.indicatorVisibility * 100)}%`,
+        panel.x + 316,
+        rowY
+      );
       drawMeasurementIndicator(status, panel.x + 365, rowY);
     });
 
