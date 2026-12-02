@@ -60,6 +60,29 @@
     { id: "upper-ledge", x: 625, y: 303, width: 207, height: 17 },
     { id: "crown-ledge", x: 770, y: 216, width: 132, height: 17 }
   ];
+  const thermalCracks = [
+    {
+      id: "lower-crack", platformId: "lower-ledge", orientation: "horizontal",
+      x: 130, y: 464, minX: 118, maxX: 274, minY: 454, maxY: 475,
+      speedX: 62, speedY: 16, directionX: 1, directionY: -1,
+      active: false, activePhase: "FIRING", activeFrom: 0, activeUntil: 2.1,
+      collisionRadius: 17
+    },
+    {
+      id: "middle-crack", platformId: "middle-ledge", orientation: "vertical",
+      x: 475, y: 375, minX: 394, maxX: 548, minY: 363, maxY: 386,
+      speedX: 28, speedY: 42, directionX: -1, directionY: 1,
+      active: false, activePhase: "FIRING", activeFrom: 0.9, activeUntil: 3.1,
+      collisionRadius: 16
+    },
+    {
+      id: "upper-crack", platformId: "upper-ledge", orientation: "horizontal",
+      x: 688, y: 290, minX: 650, maxX: 808, minY: 278, maxY: 300,
+      speedX: 54, speedY: 20, directionX: 1, directionY: -1,
+      active: false, activePhase: "FIRING", activeFrom: 1.8, activeUntil: 4,
+      collisionRadius: 17
+    }
+  ];
   const shafts = [
     { id: "lower-flue", x: 315, y: 330, width: 42, height: FLOOR_Y - 330, seed: 0.4 },
     { id: "middle-flue", x: 568, y: 235, width: 42, height: FLOOR_Y - 235, seed: 2.2 },
@@ -402,11 +425,32 @@
     temperatureStability = Math.max(0, Math.min(1, 1 - temperatureError / 100));
   }
 
+  function updateThermalCracks(delta) {
+    thermalCracks.forEach((crack) => {
+      crack.x += crack.speedX * crack.directionX * delta;
+      crack.y += crack.speedY * crack.directionY * delta;
+
+      if (crack.x < crack.minX || crack.x > crack.maxX) {
+        crack.x = Math.max(crack.minX, Math.min(crack.maxX, crack.x));
+        crack.directionX *= -1;
+      }
+      if (crack.y < crack.minY || crack.y > crack.maxY) {
+        crack.y = Math.max(crack.minY, Math.min(crack.maxY, crack.y));
+        crack.directionY *= -1;
+      }
+
+      crack.active = currentPhase.name === crack.activePhase &&
+        phaseTime >= crack.activeFrom &&
+        phaseTime < crack.activeUntil;
+    });
+  }
+
   function update(delta) {
     animationTime += delta;
     if (gameStatus !== "playing") return;
     updatePhase(delta);
     updateKilnTemperature(delta);
+    updateThermalCracks(delta);
     hypsometerNodes.forEach((node) => {
       updateHypsometerTube(node.tube, delta);
       updateNodeCalibration(node, delta);
@@ -502,6 +546,22 @@
         { x: shaft.x + 7, y: shaft.y, width: shaft.width - 14, height: shaft.height }
       ));
       if (inHotShaft) {
+        loseLife();
+        return;
+      }
+    }
+    if (player.invulnerable === 0) {
+      const playerHitbox = getPlayerHitbox();
+      const hitThermalCrack = thermalCracks.some((crack) => {
+        if (!crack.active) return false;
+        const closestX = Math.max(playerHitbox.left, Math.min(crack.x, playerHitbox.right));
+        const closestY = Math.max(playerHitbox.top, Math.min(crack.y, playerHitbox.bottom));
+        const distanceX = crack.x - closestX;
+        const distanceY = crack.y - closestY;
+        return distanceX * distanceX + distanceY * distanceY <=
+          crack.collisionRadius * crack.collisionRadius;
+      });
+      if (hitThermalCrack) {
         loseLife();
         return;
       }
@@ -728,6 +788,42 @@
     });
   }
 
+  function drawThermalCracks() {
+    thermalCracks.forEach((crack) => {
+      ctx.save();
+      ctx.globalAlpha = crack.active ? 1 : 0.4;
+      ctx.strokeStyle = crack.active ? "#ff6048" : "#c77e52";
+      ctx.lineWidth = crack.active ? 3 : 2;
+      ctx.shadowColor = crack.active ? "#ff5b35" : "transparent";
+      ctx.shadowBlur = crack.active ? 13 : 0;
+      ctx.beginPath();
+      if (crack.orientation === "vertical") {
+        ctx.moveTo(crack.x, crack.y - 20);
+        ctx.lineTo(crack.x - 4, crack.y - 12);
+        ctx.lineTo(crack.x + 3, crack.y - 5);
+        ctx.lineTo(crack.x - 3, crack.y + 2);
+        ctx.lineTo(crack.x + 4, crack.y + 10);
+        ctx.lineTo(crack.x, crack.y + 20);
+      } else {
+        ctx.moveTo(crack.x - 22, crack.y);
+        ctx.lineTo(crack.x - 14, crack.y - 4);
+        ctx.lineTo(crack.x - 6, crack.y + 3);
+        ctx.lineTo(crack.x + 2, crack.y - 3);
+        ctx.lineTo(crack.x + 10, crack.y + 4);
+        ctx.lineTo(crack.x + 17, crack.y - 2);
+        ctx.lineTo(crack.x + 22, crack.y);
+      }
+      ctx.stroke();
+      if (crack.active) {
+        ctx.fillStyle = "#ffd08b";
+        ctx.beginPath();
+        ctx.arc(crack.x, crack.y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+  }
+
   function drawPotteryObjects() {
     potteryObjects.forEach((pot) => {
       const { width, height, neck } = pot;
@@ -793,8 +889,8 @@
       let statusColor = "#a98569";
       if (node.activated) statusColor = "#f39b5d";
       if (tube.boiling) statusColor = "#ff7551";
-      if (node.calibrated) statusColor = "#f3d283";
-      if (tube.stabilized || node.measured) statusColor = "#8fc6c3";
+      if (node.calibrating) statusColor = "#f3d283";
+      if (node.calibrated || node.measured) statusColor = "#8fc6c3";
       const { x, y, width, height } = node;
       const tubeWidth = 8;
       const tubeHeight = 40;
@@ -886,7 +982,7 @@
       ctx.fillRect(
         x + 5,
         y + height - 4,
-        (width - 10) * tube.stabilizationProgress,
+        (width - 10) * node.calibrationProgress,
         2
       );
     });
@@ -903,6 +999,11 @@
     } else if (node.activated && !node.tube.stabilized) {
       const state = node.tube.boiling ? "BOILING" : "STABILIZING";
       message = `${node.label}  ${state}  ${Math.round(node.tube.stabilizationProgress * 100)}%`;
+    } else if (node.calibrating) {
+      const state = temperatureStability >= REQUIRED_TEMPERATURE_STABILITY
+        ? "CALIBRATING"
+        : "CALIBRATION PAUSED";
+      message = `${node.label}  ${state}  ${Math.round(node.calibrationProgress * 100)}%`;
     } else if (node.activated &&
         !node.calibrated &&
         temperatureStability < REQUIRED_TEMPERATURE_STABILITY) {
@@ -936,10 +1037,58 @@
     ctx.restore();
   }
 
-  function drawElevationComparison() {
+  function getNodeMeasurementStatus(node) {
+    if (!node.activated ||
+        !node.tube.stabilized ||
+        !node.calibrated ||
+        !node.measured ||
+        node.elevationReading === null) {
+      return "INCOMPLETE";
+    }
+    return Math.abs(node.elevationReading - node.elevation) <= 0.05
+      ? "CORRECT"
+      : "INCORRECT";
+  }
+
+  function getPairMeasurementStatus(first, second) {
+    const firstStatus = getNodeMeasurementStatus(first);
+    const secondStatus = getNodeMeasurementStatus(second);
+    if (firstStatus === "INCORRECT" || secondStatus === "INCORRECT") {
+      return "INCORRECT";
+    }
+    if (firstStatus !== "CORRECT" || secondStatus !== "CORRECT") {
+      return "INCOMPLETE";
+    }
+
+    const measuredDifference = Math.abs(first.elevationReading - second.elevationReading);
+    const expectedDifference = Math.abs(first.elevation - second.elevation);
+    return Math.abs(measuredDifference - expectedDifference) <= 0.05
+      ? "CORRECT"
+      : "INCORRECT";
+  }
+
+  function drawMeasurementIndicator(status, x, y) {
+    const colors = {
+      CORRECT: "#8fc6c3",
+      INCORRECT: "#ff7551",
+      INCOMPLETE: "#f3d283",
+      STABLE: "#8fc6c3",
+      SETTLING: "#f3d283"
+    };
+    ctx.fillStyle = colors[status] || "#f3d283";
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#f3e5d1";
+    ctx.font = "bold 9px Segoe UI, sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(status, x + 9, y);
+  }
+
+  function drawMeasurementConsole() {
     if (!comparisonVisible) return;
 
-    const panel = { x: 250, y: 164, width: 460, height: 300 };
+    const panel = { x: 205, y: 132, width: 550, height: 390 };
     ctx.fillStyle = "#160f16ed";
     ctx.fillRect(panel.x, panel.y, panel.width, panel.height);
     ctx.strokeStyle = "#d49a69";
@@ -949,38 +1098,98 @@
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#ffe5bf";
-    ctx.font = "bold 20px Georgia, serif";
-    ctx.fillText("ELEVATION COMPARISON", panel.x + 22, panel.y + 30);
+    ctx.font = "bold 19px Georgia, serif";
+    ctx.fillText("KILN MEASUREMENT CONSOLE", panel.x + 22, panel.y + 25);
     ctx.fillStyle = "#c9ab91";
-    ctx.font = "12px Segoe UI, sans-serif";
-    ctx.fillText("Recorded node elevations", panel.x + 22, panel.y + 52);
+    ctx.font = "11px Segoe UI, sans-serif";
+    ctx.fillText("Hypsometer readings, calibration progress and shaft elevation differences", panel.x + 22, panel.y + 45);
+
+    ctx.fillStyle = "#f7e6cb";
+    ctx.font = "bold 12px Segoe UI, sans-serif";
+    ctx.fillText(
+      `KILN ${Math.round(currentTemperature)} C  /  TARGET ${targetTemperature} C`,
+      panel.x + 22,
+      panel.y + 66
+    );
+    drawMeasurementIndicator(
+      temperatureStability >= REQUIRED_TEMPERATURE_STABILITY ? "STABLE" : "SETTLING",
+      panel.x + 370,
+      panel.y + 66
+    );
+
+    const temperatureProgress = Math.max(0, Math.min(
+      1,
+      (currentTemperature - KILN_TEMPERATURE_MIN) /
+        (KILN_TEMPERATURE_MAX - KILN_TEMPERATURE_MIN)
+    ));
+    const gaugeX = panel.x + 22;
+    const gaugeWidth = panel.width - 44;
+    ctx.fillStyle = "#493632";
+    ctx.fillRect(gaugeX, panel.y + 77, gaugeWidth, 6);
+    ctx.fillStyle = currentPhase.color;
+    ctx.fillRect(gaugeX, panel.y + 77, gaugeWidth * temperatureProgress, 6);
+    const targetX = gaugeX + gaugeWidth * (
+      (targetTemperature - KILN_TEMPERATURE_MIN) /
+      (KILN_TEMPERATURE_MAX - KILN_TEMPERATURE_MIN)
+    );
+    ctx.fillStyle = "#fff1d5";
+    ctx.fillRect(targetX - 1, panel.y + 75, 2, 10);
+    ctx.fillStyle = "#493632";
+    ctx.fillRect(gaugeX, panel.y + 87, gaugeWidth, 4);
+    ctx.fillStyle = temperatureStability >= REQUIRED_TEMPERATURE_STABILITY
+      ? "#8fc6c3"
+      : "#f3d283";
+    ctx.fillRect(gaugeX, panel.y + 87, gaugeWidth * temperatureStability, 4);
+
+    const headerY = panel.y + 106;
+    ctx.fillStyle = "#c9ab91";
+    ctx.font = "bold 9px Segoe UI, sans-serif";
+    ctx.fillText("NODE", panel.x + 22, headerY);
+    ctx.fillText("ELEV", panel.x + 95, headerY);
+    ctx.fillText("PRESSURE", panel.x + 148, headerY);
+    ctx.fillText("CALIBRATION", panel.x + 221, headerY);
+    ctx.fillText("STATUS", panel.x + 357, headerY);
 
     hypsometerNodes.forEach((node, index) => {
-      const rowY = panel.y + 88 + index * 27;
-      ctx.fillStyle = node.elevationReading === null ? "#a98569" : "#8fc6c3";
-      ctx.font = "bold 13px Segoe UI, sans-serif";
-      ctx.fillText(node.label, panel.x + 24, rowY);
-      ctx.textAlign = "right";
-      ctx.fillStyle = node.elevationReading === null ? "#876f61" : "#f7e6cb";
+      const rowY = panel.y + 128 + index * 24;
+      const status = getNodeMeasurementStatus(node);
+      ctx.fillStyle = "#f7e6cb";
+      ctx.font = "bold 11px Segoe UI, sans-serif";
+      ctx.fillText(node.label, panel.x + 22, rowY);
+      ctx.font = "11px Segoe UI, sans-serif";
       ctx.fillText(
         node.elevationReading === null
-          ? "Not measured"
+          ? "--"
           : `${node.elevationReading.toFixed(1)} m`,
-        panel.x + panel.width - 24,
+        panel.x + 95,
         rowY
       );
-      ctx.textAlign = "left";
+      ctx.fillText(
+        node.measured ? node.tube.pressureReading.toFixed(1) : "--",
+        panel.x + 148,
+        rowY
+      );
+
+      const progressX = panel.x + 221;
+      ctx.fillStyle = "#493632";
+      ctx.fillRect(progressX, rowY - 4, 68, 8);
+      ctx.fillStyle = node.calibrated ? "#8fc6c3" : "#f3d283";
+      ctx.fillRect(progressX, rowY - 4, 68 * node.calibrationProgress, 8);
+      ctx.fillStyle = "#d7bca2";
+      ctx.font = "9px Segoe UI, sans-serif";
+      ctx.fillText(`${Math.round(node.calibrationProgress * 100)}%`, progressX + 71, rowY);
+      drawMeasurementIndicator(status, panel.x + 365, rowY);
     });
 
     ctx.strokeStyle = "#8b6653";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(panel.x + 22, panel.y + 177);
-    ctx.lineTo(panel.x + panel.width - 22, panel.y + 177);
+    ctx.moveTo(panel.x + 22, panel.y + 207);
+    ctx.lineTo(panel.x + panel.width - 22, panel.y + 207);
     ctx.stroke();
     ctx.fillStyle = "#ffe5bf";
-    ctx.font = "bold 13px Segoe UI, sans-serif";
-    ctx.fillText("PAIRWISE DIFFERENCES", panel.x + 24, panel.y + 199);
+    ctx.font = "bold 12px Segoe UI, sans-serif";
+    ctx.fillText("ELEVATION DIFFERENCES", panel.x + 22, panel.y + 225);
 
     const pairs = [
       [hypsometerNodes[0], hypsometerNodes[1]],
@@ -989,24 +1198,22 @@
     ];
     pairs.forEach((pair, index) => {
       const [first, second] = pair;
-      const hasBothReadings =
-        first.elevationReading !== null && second.elevationReading !== null;
-      const difference = hasBothReadings
+      const status = getPairMeasurementStatus(first, second);
+      const difference = status !== "INCOMPLETE"
         ? `${Math.abs(first.elevationReading - second.elevationReading).toFixed(1)} m`
-        : "Awaiting readings";
-      const rowY = panel.y + 225 + index * 20;
+        : "--";
+      const rowY = panel.y + 247 + index * 21;
       ctx.fillStyle = "#d7bca2";
-      ctx.font = "12px Segoe UI, sans-serif";
-      ctx.fillText(`${first.letter} - ${second.letter}`, panel.x + 24, rowY);
-      ctx.textAlign = "right";
-      ctx.fillStyle = hasBothReadings ? "#8fc6c3" : "#876f61";
-      ctx.fillText(difference, panel.x + panel.width - 24, rowY);
-      ctx.textAlign = "left";
+      ctx.font = "11px Segoe UI, sans-serif";
+      ctx.fillText(`${first.label} - ${second.label}`, panel.x + 22, rowY);
+      ctx.fillStyle = "#f7e6cb";
+      ctx.fillText(difference, panel.x + 142, rowY);
+      drawMeasurementIndicator(status, panel.x + 365, rowY);
     });
 
     ctx.fillStyle = "#a98569";
-    ctx.font = "11px Segoe UI, sans-serif";
-    ctx.fillText("Press C to close", panel.x + 24, panel.y + panel.height - 16);
+    ctx.font = "10px Segoe UI, sans-serif";
+    ctx.fillText("C  close console", panel.x + 22, panel.y + panel.height - 15);
   }
 
   function drawSeal(seal, index) {
@@ -1254,6 +1461,7 @@
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     drawBackground();
     drawPlatforms();
+    drawThermalCracks();
     drawPotteryObjects();
     drawHypsometerNodes();
     drawExit();
@@ -1262,7 +1470,7 @@
     drawHypsometerPrompt();
     drawHud();
     drawOverlay();
-    drawElevationComparison();
+    drawMeasurementConsole();
   }
 
   function frame(timestamp) {
