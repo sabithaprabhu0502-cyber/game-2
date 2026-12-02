@@ -44,17 +44,34 @@
     }
   };
 
+  const kilnWall = {
+    bounds: { x: 28, y: 30, width: 904, height: 582 },
+    brick: { width: 56, height: 38 },
+    colors: ["#3b2425", "#512d29", "#26191b"],
+    arch: { left: 115, right: 845, top: 49, shoulder: 77, bottom: 122 }
+  };
   const platforms = [
-    { x: 45, y: FLOOR_Y, width: 870, height: 28 },
-    { x: 92, y: 477, width: 208, height: 17 },
-    { x: 370, y: 390, width: 205, height: 17 },
-    { x: 625, y: 303, width: 207, height: 17 },
-    { x: 770, y: 216, width: 132, height: 17 }
+    { id: "kiln-floor", x: 45, y: FLOOR_Y, width: 870, height: 28 },
+    { id: "lower-ledge", x: 92, y: 477, width: 208, height: 17 },
+    { id: "middle-ledge", x: 370, y: 390, width: 205, height: 17 },
+    { id: "upper-ledge", x: 625, y: 303, width: 207, height: 17 },
+    { id: "crown-ledge", x: 770, y: 216, width: 132, height: 17 }
   ];
   const shafts = [
-    { x: 315, width: 42, seed: 0.4 },
-    { x: 568, width: 42, seed: 2.2 },
-    { x: 822, width: 42, seed: 4.1 }
+    { id: "lower-flue", x: 315, y: 330, width: 42, height: FLOOR_Y - 330, seed: 0.4 },
+    { id: "middle-flue", x: 568, y: 235, width: 42, height: FLOOR_Y - 235, seed: 2.2 },
+    { id: "upper-flue", x: 822, y: 140, width: 42, height: FLOOR_Y - 140, seed: 4.1 }
+  ];
+  const measurementStations = [
+    { id: "temperature", x: 47, y: 170, width: 42, height: 80, label: "TEMP", reading: "980C", value: 0.78, color: "#f39b5d" },
+    { id: "draft", x: 871, y: 270, width: 42, height: 80, label: "DRAFT", reading: "0.8", value: 0.45, color: "#8fc6c3" },
+    { id: "cycle", x: 47, y: 395, width: 42, height: 80, label: "CYCLE", reading: "12m", value: 0.62, color: "#f3d283" }
+  ];
+  const potteryObjects = [
+    { id: "blue-urn", x: 145, y: 477, width: 22, height: 30, neck: 10, color: "#71989a", pattern: "bands" },
+    { id: "glaze-vase", x: 531, y: 390, width: 25, height: 34, neck: 11, color: "#d68a5f", pattern: "waves" },
+    { id: "clay-jar", x: 650, y: 303, width: 23, height: 31, neck: 12, color: "#ba7051", pattern: "dots" },
+    { id: "kiln-amphora", x: 875, y: FLOOR_Y, width: 31, height: 43, neck: 13, color: "#8d727d", pattern: "bands" }
   ];
   const seals = [
     { x: 190, y: 446, collected: false },
@@ -257,7 +274,7 @@
     if (currentPhase.name === "FIRING" && player.invulnerable === 0) {
       const inHotShaft = shafts.some((shaft) => overlapsRect(
         getPlayerHitbox(),
-        { x: shaft.x + 7, y: 112, width: shaft.width - 14, height: FLOOR_Y - 112 }
+        { x: shaft.x + 7, y: shaft.y, width: shaft.width - 14, height: shaft.height }
       ));
       if (inHotShaft) {
         loseLife();
@@ -302,9 +319,9 @@
 
   function drawBackground() {
     const wall = ctx.createLinearGradient(0, 0, 0, HEIGHT);
-    wall.addColorStop(0, "#3b2425");
-    wall.addColorStop(0.55, "#512d29");
-    wall.addColorStop(1, "#26191b");
+    wall.addColorStop(0, kilnWall.colors[0]);
+    wall.addColorStop(0.55, kilnWall.colors[1]);
+    wall.addColorStop(1, kilnWall.colors[2]);
     ctx.fillStyle = wall;
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
@@ -314,16 +331,17 @@
     ctx.fillStyle = glow;
     ctx.fillRect(0, 90, WIDTH, HEIGHT - 90);
 
+    const { bounds, brick } = kilnWall;
     ctx.save();
     ctx.beginPath();
-    ctx.rect(28, 30, 904, 582);
+    ctx.rect(bounds.x, bounds.y, bounds.width, bounds.height);
     ctx.clip();
-    for (let row = 0, y = 52; y < 570; row++, y += 38) {
-      const offset = row % 2 === 0 ? 0 : 28;
-      for (let x = 28 - offset; x < WIDTH; x += 56) {
+    for (let row = 0, y = bounds.y + 22; y < FLOOR_Y; row++, y += brick.height) {
+      const offset = row % 2 === 0 ? 0 : brick.width / 2;
+      for (let x = bounds.x - offset; x < bounds.x + bounds.width; x += brick.width) {
         ctx.strokeStyle = row % 2 === 0 ? "#d28a5a20" : "#e19a6820";
         ctx.lineWidth = 1;
-        ctx.strokeRect(x + 2, y + 2, 52, 34);
+        ctx.strokeRect(x + 2, y + 2, brick.width - 4, brick.height - 4);
         ctx.fillStyle = "#ffcc8a08";
         ctx.fillRect(x + 6, y + 5, 3, 2);
       }
@@ -331,26 +349,28 @@
     ctx.restore();
 
     drawShafts();
+    drawMeasurementStations();
     ctx.strokeStyle = "#d89262";
     ctx.lineWidth = 5;
-    ctx.strokeRect(28, 30, 904, 582);
+    ctx.strokeRect(bounds.x, bounds.y, bounds.width, bounds.height);
     ctx.strokeStyle = "#f4c18b55";
     ctx.lineWidth = 1;
-    ctx.strokeRect(36, 38, 888, 566);
+    ctx.strokeRect(bounds.x + 8, bounds.y + 8, bounds.width - 16, bounds.height - 16);
     drawKilnArch();
   }
 
   function drawKilnArch() {
+    const { left, right, top, shoulder, bottom } = kilnWall.arch;
     ctx.save();
     ctx.strokeStyle = "#c17a52";
     ctx.lineWidth = 9;
     ctx.beginPath();
-    ctx.moveTo(115, 122);
-    ctx.lineTo(115, 77);
-    ctx.quadraticCurveTo(115, 49, 143, 49);
-    ctx.lineTo(817, 49);
-    ctx.quadraticCurveTo(845, 49, 845, 77);
-    ctx.lineTo(845, 122);
+    ctx.moveTo(left, bottom);
+    ctx.lineTo(left, shoulder);
+    ctx.quadraticCurveTo(left, top, left + 28, top);
+    ctx.lineTo(right - 28, top);
+    ctx.quadraticCurveTo(right, top, right, shoulder);
+    ctx.lineTo(right, bottom);
     ctx.stroke();
     ctx.strokeStyle = "#ffd19b44";
     ctx.lineWidth = 2;
@@ -361,12 +381,12 @@
   function drawShafts() {
     shafts.forEach((shaft) => {
       const x = shaft.x;
-      const top = 105;
-      const bottom = FLOOR_Y;
+      const top = shaft.y;
+      const bottom = shaft.y + shaft.height;
       ctx.fillStyle = "#1b1518";
-      ctx.fillRect(x, top, shaft.width, bottom - top);
+      ctx.fillRect(x, top, shaft.width, shaft.height);
       ctx.fillStyle = "#130f12";
-      ctx.fillRect(x + 7, top + 8, shaft.width - 14, bottom - top - 8);
+      ctx.fillRect(x + 7, top + 8, shaft.width - 14, shaft.height - 8);
 
       const phasePulse = currentPhase.name === "FIRING" ? 0.65 : 0.25;
       const pulse = 0.3 + Math.sin(animationTime * 2.4 + shaft.seed) * 0.12 + phasePulse;
@@ -375,11 +395,11 @@
       shaftGlow.addColorStop(0.5, `rgba(255, 112, 43, ${Math.min(0.5, pulse)})`);
       shaftGlow.addColorStop(1, "#f0843820");
       ctx.fillStyle = shaftGlow;
-      ctx.fillRect(x + 9, top + 18, shaft.width - 18, bottom - top - 18);
+      ctx.fillRect(x + 9, top + 18, shaft.width - 18, shaft.height - 18);
 
       ctx.fillStyle = "#a85c3d";
-      ctx.fillRect(x - 5, top, 5, bottom - top);
-      ctx.fillRect(x + shaft.width, top, 5, bottom - top);
+      ctx.fillRect(x - 5, top, 5, shaft.height);
+      ctx.fillRect(x + shaft.width, top, 5, shaft.height);
       ctx.fillStyle = "#f2ae6b";
       for (let y = top + 28; y < bottom - 10; y += 74) {
         ctx.fillRect(x - 5, y, 5, 4);
@@ -389,9 +409,65 @@
         ctx.save();
         ctx.globalAlpha = 0.28 + Math.sin(animationTime * 8 + shaft.seed) * 0.1;
         ctx.fillStyle = "#ff7041";
-        ctx.fillRect(x + 15, top + 20, 12, bottom - top - 30);
+        ctx.fillRect(x + 15, top + 20, 12, shaft.height - 30);
         ctx.restore();
       }
+    });
+  }
+
+  function drawMeasurementStations() {
+    measurementStations.forEach((station) => {
+      const { x, y, width, height } = station;
+      ctx.fillStyle = "#21171a";
+      ctx.fillRect(x, y, width, height);
+      ctx.fillStyle = "#76503e";
+      ctx.fillRect(x + 2, y + 2, width - 4, height - 4);
+      ctx.strokeStyle = "#e3b27a";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 3.5, y + 3.5, width - 7, height - 7);
+
+      ctx.fillStyle = "#f4dfbf";
+      ctx.font = "bold 7px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(station.label, x + width / 2, y + 11);
+
+      const dialX = x + width / 2;
+      const dialY = y + 34;
+      ctx.fillStyle = "#282023";
+      ctx.beginPath();
+      ctx.arc(dialX, dialY, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#d8b27f";
+      ctx.stroke();
+      for (let tick = 0; tick <= 6; tick++) {
+        const angle = Math.PI * 0.8 + (tick / 6) * Math.PI * 1.4;
+        ctx.beginPath();
+        ctx.moveTo(dialX + Math.cos(angle) * 9, dialY + Math.sin(angle) * 9);
+        ctx.lineTo(dialX + Math.cos(angle) * 11, dialY + Math.sin(angle) * 11);
+        ctx.stroke();
+      }
+      const needleAngle = Math.PI * 0.8 + station.value * Math.PI * 1.4;
+      ctx.strokeStyle = station.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(dialX, dialY);
+      ctx.lineTo(
+        dialX + Math.cos(needleAngle) * 8,
+        dialY + Math.sin(needleAngle) * 8
+      );
+      ctx.stroke();
+      ctx.fillStyle = station.color;
+      ctx.beginPath();
+      ctx.arc(dialX, dialY, 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#21171a";
+      ctx.fillRect(x + 5, y + 55, width - 10, 15);
+      ctx.fillStyle = station.color;
+      ctx.font = "bold 8px Consolas, monospace";
+      ctx.fillText(station.reading, dialX, y + 62.5);
+      ctx.textAlign = "left";
     });
   }
 
@@ -412,6 +488,65 @@
       ctx.strokeStyle = "#edb77b75";
       ctx.lineWidth = 1;
       ctx.strokeRect(platform.x + 0.5, platform.y + 0.5, platform.width - 1, platform.height - 1);
+    });
+  }
+
+  function drawPotteryObjects() {
+    potteryObjects.forEach((pot) => {
+      const { width, height, neck } = pot;
+      ctx.save();
+      ctx.translate(pot.x, pot.y);
+      ctx.fillStyle = "#1d121544";
+      ctx.beginPath();
+      ctx.ellipse(0, 1, width * 0.58, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      const glaze = ctx.createLinearGradient(-width / 2, 0, width / 2, 0);
+      glaze.addColorStop(0, "#57372f");
+      glaze.addColorStop(0.28, pot.color);
+      glaze.addColorStop(0.72, pot.color);
+      glaze.addColorStop(1, "#4c302d");
+      ctx.fillStyle = glaze;
+      ctx.beginPath();
+      ctx.moveTo(-neck / 2, -height);
+      ctx.lineTo(neck / 2, -height);
+      ctx.quadraticCurveTo(neck / 2, -height * 0.68, width * 0.39, -height * 0.48);
+      ctx.quadraticCurveTo(width * 0.54, -height * 0.24, width * 0.45, -height * 0.1);
+      ctx.quadraticCurveTo(width * 0.38, 0, 0, 0);
+      ctx.quadraticCurveTo(-width * 0.38, 0, -width * 0.45, -height * 0.1);
+      ctx.quadraticCurveTo(-width * 0.54, -height * 0.24, -width * 0.39, -height * 0.48);
+      ctx.quadraticCurveTo(-neck / 2, -height * 0.68, -neck / 2, -height);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "#f3c58a";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.strokeStyle = "#f1c48b";
+      ctx.lineWidth = 1.2;
+      if (pot.pattern === "bands") {
+        ctx.beginPath();
+        ctx.ellipse(0, -height * 0.42, width * 0.39, 2, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, -height * 0.32, width * 0.45, 2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pot.pattern === "waves") {
+        ctx.beginPath();
+        ctx.moveTo(-width * 0.36, -height * 0.38);
+        ctx.quadraticCurveTo(-width * 0.12, -height * 0.48, 0, -height * 0.38);
+        ctx.quadraticCurveTo(width * 0.15, -height * 0.28, width * 0.36, -height * 0.38);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = "#f1c48b";
+        [-0.2, 0, 0.2].forEach((offset) => {
+          ctx.beginPath();
+          ctx.arc(offset * width, -height * 0.36, 1.3, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
+      ctx.fillStyle = "#f3c58a";
+      ctx.fillRect(-neck / 2 - 1, -height - 1, neck + 2, 3);
+      ctx.restore();
     });
   }
 
@@ -626,6 +761,7 @@
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     drawBackground();
     drawPlatforms();
+    drawPotteryObjects();
     drawExit();
     seals.forEach(drawSeal);
     drawPlayer();
