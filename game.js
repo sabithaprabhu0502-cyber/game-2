@@ -6,9 +6,11 @@
   const WIDTH = canvas.width;
   const HEIGHT = canvas.height;
   const FLOOR_Y = 570;
-  const GRAVITY = 0.62;
-  const MOVE_SPEED = 3.7;
-  const JUMP_SPEED = -13.1;
+  const GRAVITY = 1800;
+  const PLAYER_SPEED = 240;
+  const HORIZONTAL_ACCELERATION = 1600;
+  const HORIZONTAL_FRICTION = 1900;
+  const JUMP_FORCE = -760;
   const PHASES = [
     { name: "WARMING", duration: 5, color: "#f29b55" },
     { name: "FIRING", duration: 4, color: "#ff634b" },
@@ -75,9 +77,14 @@
       return;
     }
     if (player.grounded) {
-      player.velocityY = JUMP_SPEED;
+      player.velocityY = JUMP_FORCE;
       player.grounded = false;
     }
+  }
+
+  function moveTowards(value, target, amount) {
+    if (value < target) return Math.min(value + amount, target);
+    return Math.max(value - amount, target);
   }
 
   window.addEventListener("keydown", (event) => {
@@ -112,21 +119,47 @@
     if (gameStatus !== "playing") return;
     updatePhase(delta);
 
-    player.velocityX = 0;
-    if (keys.has("a") || keys.has("arrowleft")) {
-      player.velocityX = -MOVE_SPEED;
+    const movingLeft = keys.has("a") || keys.has("arrowleft");
+    const movingRight = keys.has("d") || keys.has("arrowright");
+    const direction = Number(movingRight) - Number(movingLeft);
+    if (direction !== 0) {
+      player.velocityX = moveTowards(
+        player.velocityX,
+        direction * PLAYER_SPEED,
+        HORIZONTAL_ACCELERATION * delta
+      );
+    } else {
+      player.velocityX = moveTowards(
+        player.velocityX,
+        0,
+        HORIZONTAL_FRICTION * delta
+      );
+    }
+    if (direction < 0) {
       player.facing = -1;
     }
-    if (keys.has("d") || keys.has("arrowright")) {
-      player.velocityX = MOVE_SPEED;
+    if (direction > 0) {
       player.facing = 1;
     }
 
     const previousBottom = player.y + player.height;
-    player.x += player.velocityX;
-    player.x = Math.max(34, Math.min(WIDTH - 34 - player.width, player.x));
-    player.velocityY += GRAVITY;
-    player.y += player.velocityY;
+    player.x += player.velocityX * delta;
+    const leftBoundary = 34;
+    const rightBoundary = WIDTH - 34 - player.width;
+    if (player.x < leftBoundary) {
+      player.x = leftBoundary;
+      player.velocityX = Math.max(0, player.velocityX);
+    } else if (player.x > rightBoundary) {
+      player.x = rightBoundary;
+      player.velocityX = Math.min(0, player.velocityX);
+    }
+
+    player.velocityY += GRAVITY * delta;
+    player.y += player.velocityY * delta;
+    if (player.y < 34) {
+      player.y = 34;
+      player.velocityY = Math.max(0, player.velocityY);
+    }
     player.grounded = false;
 
     for (const platform of platforms) {
@@ -457,7 +490,7 @@
     ctx.textAlign = "right";
     ctx.fillStyle = "#d7bca2";
     ctx.font = "12px Segoe UI, sans-serif";
-    ctx.fillText(seals.every((seal) => seal.collected) ? "THE DOOR IS OPEN" : "COLLECT ALL 3 SEALS", 893, 78);
+    ctx.fillText(seals.every((seal) => seal.collected) ? "EXIT OPEN" : "EXIT LOCKED", 893, 78);
     ctx.textAlign = "left";
   }
 
