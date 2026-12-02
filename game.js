@@ -160,9 +160,9 @@
       previousX: 130, deltaX: 0
     },
     {
-      id: "moving-middle-ledge", x: 520, y: 363, minX: 450, maxX: 520,
+      id: "moving-middle-ledge", x: 470, y: 332, minX: 435, maxX: 470,
       width: 96, height: 12, direction: -1, speed: 28,
-      previousX: 520, deltaX: 0
+      previousX: 470, deltaX: 0
     },
     {
       id: "moving-upper-ledge", x: 705, y: 276, minX: 705, maxX: 760,
@@ -171,6 +171,23 @@
     }
   ];
   const allPlatforms = platforms.concat(movingPlatforms);
+  const kilnObjectColliders = [
+    ...measurementStations.map((station) => ({
+      id: station.id,
+      x: station.x,
+      y: station.y,
+      width: station.width,
+      height: station.height
+    })),
+    ...potteryObjects.map((pot) => ({
+      id: pot.id,
+      x: pot.x - pot.width / 2,
+      y: pot.y - pot.height,
+      width: pot.width,
+      height: pot.height
+    }))
+  ];
+  const allCollisionSurfaces = allPlatforms.concat(kilnObjectColliders);
   const movingTargets = hypsometerNodes.map((node, index) => {
     const shaft = shafts[index];
     const initialY = node.y + node.height / 2;
@@ -182,7 +199,9 @@
       minY: initialY - 32,
       maxY: initialY + 32,
       direction: index % 2 === 0 ? 1 : -1,
-      speed: 22 + index * 6
+      speed: 22 + index * 6,
+      collisionRadius: 9,
+      playerContact: false
     };
   });
   const fog = {
@@ -329,6 +348,7 @@
       const node = hypsometerNodes[index];
       target.y = node.y + node.height / 2;
       target.direction = index % 2 === 0 ? 1 : -1;
+      target.playerContact = false;
     });
     movingPlatforms.forEach((platform, index) => {
       platform.direction = index === 1 ? -1 : 1;
@@ -597,6 +617,161 @@
       first.bottom > second.top;
   }
 
+  function circleIntersectsAabb(circle, bounds) {
+    const closestX = Math.max(bounds.left, Math.min(circle.x, bounds.right));
+    const closestY = Math.max(bounds.top, Math.min(circle.y, bounds.bottom));
+    const distanceX = circle.x - closestX;
+    const distanceY = circle.y - closestY;
+    return distanceX * distanceX + distanceY * distanceY <=
+      circle.radius * circle.radius;
+  }
+
+  function getObjectBounds(object) {
+    return {
+      left: object.x,
+      top: object.y,
+      right: object.x + object.width,
+      bottom: object.y + object.height
+    };
+  }
+
+  function resolveHorizontalObjectCollisions(previousHitbox) {
+    for (const object of kilnObjectColliders) {
+      const bounds = getObjectBounds(object);
+      const currentHitbox = getPlayerHitbox();
+      const overlapsVertically = currentHitbox.bottom > bounds.top &&
+        currentHitbox.top < bounds.bottom;
+      if (!overlapsVertically || !aabbIntersects(currentHitbox, bounds)) continue;
+
+      const previousBounds = {
+        left: previousHitbox.left,
+        top: previousHitbox.top,
+        right: previousHitbox.right,
+        bottom: previousHitbox.bottom
+      };
+      if (player.velocityX > 0 && previousBounds.right <= bounds.left) {
+        player.x = bounds.left - player.hitbox.offsetX - player.hitbox.width;
+        player.velocityX = 0;
+      } else if (player.velocityX < 0 && previousBounds.left >= bounds.right) {
+        player.x = bounds.right - player.hitbox.offsetX;
+        player.velocityX = 0;
+      }
+    }
+  }
+
+  function resolveObjectHeadCollision(previousHitbox) {
+    if (player.velocityY >= 0) return;
+    let nearestCeiling = null;
+    let nearestDistance = Infinity;
+    const currentHitbox = getPlayerHitbox();
+
+    for (const object of kilnObjectColliders) {
+      const bounds = getObjectBounds(object);
+      const crossedBottom = previousHitbox.top >= bounds.bottom &&
+        currentHitbox.top <= bounds.bottom;
+      const horizontalOverlap = currentHitbox.right > bounds.left &&
+        currentHitbox.left < bounds.right;
+      const distance = previousHitbox.top - bounds.bottom;
+      if (crossedBottom && horizontalOverlap && distance < nearestDistance) {
+        nearestCeiling = bounds;
+        nearestDistance = distance;
+      }
+    }
+
+    if (nearestCeiling) {
+      player.y = nearestCeiling.bottom - player.hitbox.offsetY;
+      player.velocityY = 0;
+    }
+  }
+
+  function resolveKilnObjectOverlap(previousHitbox) {
+    for (const object of kilnObjectColliders) {
+      const bounds = getObjectBounds(object);
+      const currentHitbox = getPlayerHitbox();
+      if (!aabbIntersects(currentHitbox, bounds)) continue;
+
+      const overlapLeft = currentHitbox.right - bounds.left;
+      const overlapRight = bounds.right - currentHitbox.left;
+      const overlapTop = currentHitbox.bottom - bounds.top;
+      const overlapBottom = bounds.bottom - currentHitbox.top;
+
+      if (previousHitbox.right <= bounds.left) {
+        player.x -= overlapLeft;
+        player.velocityX = 0;
+      } else if (previousHitbox.left >= bounds.right) {
+        player.x += overlapRight;
+        player.velocityX = 0;
+      } else if (previousHitbox.bottom <= bounds.top) {
+        player.y -= overlapTop;
+        player.velocityY = 0;
+        player.grounded = true;
+        player.landedOn = object.id;
+      } else if (previousHitbox.top >= bounds.bottom) {
+        player.y += overlapBottom;
+        player.velocityY = 0;
+      } else if (Math.min(overlapLeft, overlapRight) <
+          Math.min(overlapTop, overlapBottom)) {
+        const pushLeft = overlapLeft < overlapRight;
+        player.x += pushLeft ? -overlapLeft : overlapRight;
+        player.velocityX = 0;
+      } else {
+        const pushUp = overlapTop < overlapBottom;
+        player.y += pushUp ? -overlapTop : overlapBottom;
+        player.velocityY = 0;
+        if (pushUp) {
+          player.grounded = true;
+          player.landedOn = object.id;
+        }
+      }
+    }
+  }
+
+  function updateMovingTargetContacts(playerHitbox) {
+    movingTargets.forEach((target) => {
+      target.playerContact = circleIntersectsAabb({
+        x: target.x,
+        y: target.y,
+        radius: target.collisionRadius
+      }, playerHitbox);
+    });
+  }
+
+  function resolvePlayerHazardCollision(playerHitbox) {
+    let collisionEvent = null;
+    if (currentPhase.name === "FIRING") {
+      const shaft = shafts.find((entry) => overlapsRect(
+        playerHitbox,
+        { x: entry.x + 7, y: entry.y, width: entry.width - 14, height: entry.height }
+      ));
+      if (shaft && player.invulnerable === 0) {
+        collisionEvent = { type: "hot-shaft" };
+      }
+    }
+
+    if (!collisionEvent && player.invulnerable === 0) {
+      const crack = thermalCracks.find((entry) =>
+        entry.active && circleIntersectsAabb({
+          x: entry.x,
+          y: entry.y,
+          radius: entry.collisionRadius
+        }, playerHitbox)
+      );
+      if (crack) collisionEvent = { type: "thermal-crack", crack };
+    }
+
+    if (!collisionEvent && playerHitbox.top > HEIGHT + 30) {
+      collisionEvent = { type: "fall" };
+    }
+
+    if (!collisionEvent) return false;
+    if (collisionEvent.type === "thermal-crack") {
+      handleThermalCrackHit(collisionEvent.crack);
+    } else {
+      loseLife();
+    }
+    return true;
+  }
+
   function updatePlayerAnimation(delta) {
     const nextState = !player.grounded
       ? "jumping"
@@ -818,6 +993,7 @@
       player.x = rightBoundary;
       player.velocityX = Math.min(0, player.velocityX);
     }
+    resolveHorizontalObjectCollisions(previousHitbox);
 
     player.velocityY += GRAVITY * delta;
     player.y += player.velocityY * delta;
@@ -826,19 +1002,15 @@
       player.y = 34 - player.hitbox.offsetY;
       player.velocityY = Math.max(0, player.velocityY);
     }
+    resolveObjectHeadCollision(previousHitbox);
     player.grounded = false;
     player.landedOn = null;
 
     const currentHitbox = getPlayerHitbox();
     let landingPlatform = null;
     let nearestLandingDistance = Infinity;
-    for (const platform of allPlatforms) {
-      const platformBounds = {
-        left: platform.x,
-        top: platform.y,
-        right: platform.x + platform.width,
-        bottom: platform.y + platform.height
-      };
+    for (const platform of allCollisionSurfaces) {
+      const platformBounds = getObjectBounds(platform);
       const sweptBounds = {
         left: currentHitbox.left,
         top: previousHitbox.bottom,
@@ -862,43 +1034,15 @@
       player.grounded = true;
       player.landedOn = landingPlatform.id;
     }
+    resolveKilnObjectOverlap(previousHitbox);
     player.previousY = player.y;
     updatePlayerAnimation(delta);
+    updateMovingTargetContacts(getPlayerHitbox());
 
     if (player.invulnerable > 0) {
       player.invulnerable = Math.max(0, player.invulnerable - delta);
     }
-    if (currentPhase.name === "FIRING" && player.invulnerable === 0) {
-      const inHotShaft = shafts.some((shaft) => overlapsRect(
-        getPlayerHitbox(),
-        { x: shaft.x + 7, y: shaft.y, width: shaft.width - 14, height: shaft.height }
-      ));
-      if (inHotShaft) {
-        loseLife();
-        return;
-      }
-    }
-    if (player.invulnerable === 0) {
-      const playerHitbox = getPlayerHitbox();
-      const hitThermalCrack = thermalCracks.find((crack) => {
-        if (!crack.active) return false;
-        const closestX = Math.max(playerHitbox.left, Math.min(crack.x, playerHitbox.right));
-        const closestY = Math.max(playerHitbox.top, Math.min(crack.y, playerHitbox.bottom));
-        const distanceX = crack.x - closestX;
-        const distanceY = crack.y - closestY;
-        return distanceX * distanceX + distanceY * distanceY <=
-          crack.collisionRadius * crack.collisionRadius;
-      });
-      if (hitThermalCrack) {
-        handleThermalCrackHit(hitThermalCrack);
-        return;
-      }
-    }
-
-    if (getPlayerHitbox().top > HEIGHT + 30) {
-      loseLife();
-      return;
-    }
+    if (resolvePlayerHazardCollision(getPlayerHitbox())) return;
 
     for (const seal of seals) {
       if (!seal.collected && overlapsRect(
@@ -933,7 +1077,7 @@
     if (affectedNode) {
       affectedNode.calibrating = false;
       affectedNode.calibrated = false;
-      node.calibrationComplete = false;
+      affectedNode.calibrationComplete = false;
       affectedNode.calibrationProgress = 0;
       affectedNode.measuring = false;
       affectedNode.measurementProgress = 0;
@@ -1435,6 +1579,13 @@
       ctx.arc(target.x, target.y, 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.shadowBlur = 0;
+      if (target.playerContact) {
+        ctx.strokeStyle = "#b8f0df";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(target.x, target.y, target.collisionRadius + 4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.strokeStyle = "#fff1bd";
       ctx.beginPath();
       ctx.moveTo(target.x - 12, target.y);
