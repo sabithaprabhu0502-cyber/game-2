@@ -23,6 +23,22 @@
   const FOG_VISIBILITY_RAMP_START =
     (1 - REQUIRED_TARGET_VISIBILITY) / 0.52;
   const FINAL_ELEVATION_PAIRS = [[0, 1], [1, 2], [0, 2]];
+  const SOUND_EFFECTS = {
+    step: [{ frequency: 105, endFrequency: 75, duration: 0.06, volume: 0.018, type: "triangle" }],
+    jump: [{ frequency: 230, endFrequency: 390, duration: 0.14, volume: 0.028, type: "sine" }],
+    activate: [{ frequency: 440, endFrequency: 660, duration: 0.18, volume: 0.035, type: "sine" }],
+    stabilize: [{ frequency: 520, endFrequency: 760, duration: 0.22, volume: 0.035, type: "sine" }],
+    calibrate: [
+      { frequency: 480, endFrequency: 620, duration: 0.2, volume: 0.035, type: "triangle" },
+      { frequency: 640, endFrequency: 880, duration: 0.24, volume: 0.03, type: "sine", delay: 0.1 }
+    ],
+    measure: [
+      { frequency: 560, endFrequency: 740, duration: 0.18, volume: 0.035, type: "sine" },
+      { frequency: 760, endFrequency: 980, duration: 0.2, volume: 0.03, type: "sine", delay: 0.09 }
+    ],
+    hazard: [{ frequency: 170, endFrequency: 58, duration: 0.38, volume: 0.045, type: "sawtooth" }],
+    error: [{ frequency: 260, endFrequency: 150, duration: 0.18, volume: 0.025, type: "triangle" }]
+  };
   const PHASES = [
     { name: "WARMING", duration: 5, color: "#f29b55", targetTemperature: 780 },
     { name: "FIRING", duration: 4, color: "#ff634b", targetTemperature: 930 },
@@ -333,6 +349,138 @@
   let lives = 3;
   let lastFrame = 0;
   let animationTime = 0;
+  let audioContext = null;
+  let audioResumePromise = null;
+  let footstepTimer = 0;
+  let thermalFlashTimer = 0;
+  const visualParticles = [];
+  const MAX_VISUAL_PARTICLES = 96;
+
+  function initializeAudio() {
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextConstructor) return;
+
+    if (!audioContext) {
+      try {
+        audioContext = new AudioContextConstructor();
+      } catch (error) {
+        console.warn("Web Audio could not be initialized", error);
+        return;
+      }
+    }
+
+    if (audioContext.state === "suspended" && !audioResumePromise) {
+      audioResumePromise = audioContext.resume().then(
+        () => {
+          audioResumePromise = null;
+          return true;
+        },
+        (error) => {
+          audioResumePromise = null;
+          console.warn("Web Audio could not be resumed", error);
+          return false;
+        }
+      );
+    }
+  }
+
+  function playSound(effect) {
+    if (!audioContext) return;
+    if (audioContext.state === "suspended") {
+      initializeAudio();
+      if (audioResumePromise) {
+        audioResumePromise.then((resumed) => {
+          if (resumed) playSound(effect);
+        });
+      }
+      return;
+    }
+    if (audioContext.state !== "running") return;
+    const notes = SOUND_EFFECTS[effect];
+    if (!notes) return;
+
+    const startTime = audioContext.currentTime;
+    notes.forEach((note) => {
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      const noteStart = startTime + (note.delay || 0);
+      const noteEnd = noteStart + note.duration;
+      oscillator.type = note.type;
+      oscillator.frequency.setValueAtTime(note.frequency, noteStart);
+      oscillator.frequency.exponentialRampToValueAtTime(note.endFrequency, noteEnd);
+      gain.gain.setValueAtTime(0.0001, noteStart);
+      gain.gain.exponentialRampToValueAtTime(note.volume, noteStart + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, noteEnd);
+      oscillator.connect(gain);
+      gain.connect(audioContext.destination);
+      oscillator.start(noteStart);
+      oscillator.stop(noteEnd + 0.02);
+    });
+  }
+
+  function spawnParticles(x, y, count, color, spread) {
+    for (let index = 0; index < count; index++) {
+      if (visualParticles.length >= MAX_VISUAL_PARTICLES) {
+        visualParticles.shift();
+      }
+      const lifetime = 0.28 + Math.random() * 0.28;
+      visualParticles.push({
+        x,
+        y,
+        velocityX: (Math.random() - 0.5) * spread * 2,
+        velocityY: -Math.random() * spread,
+        gravity: 42 + Math.random() * 35,
+        size: 1 + Math.random() * 2,
+        color,
+        lifetime,
+        remaining: lifetime
+      });
+    }
+  }
+
+  function updateVisualParticles(delta) {
+    for (let index = visualParticles.length - 1; index >= 0; index--) {
+      const particle = visualParticles[index];
+      particle.x += particle.velocityX * delta;
+      particle.y += particle.velocityY * delta;
+      particle.velocityY += particle.gravity * delta;
+      particle.remaining -= delta;
+      if (particle.remaining <= 0) visualParticles.splice(index, 1);
+    }
+  }
+
+  function drawVisualParticles() {
+    ctx.save();
+    visualParticles.forEach((particle) => {
+      ctx.globalAlpha = particle.remaining / particle.lifetime;
+      ctx.fillStyle = particle.color;
+      ctx.beginPath();
+      ctx.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  function updateFootsteps(delta) {
+    if (!player.grounded || Math.abs(player.velocityX) < 70 ||
+        player.recoveryTimer > 0) {
+      footstepTimer = 0;
+      return;
+    }
+
+    footstepTimer -= delta;
+    if (footstepTimer <= 0) {
+      playSound("step");
+      spawnParticles(
+        player.x + player.width / 2,
+        player.y + player.height - 2,
+        2,
+        "#c89868",
+        20
+      );
+      footstepTimer = 0.34;
+    }
+  }
 
   function restart() {
     player.x = 65;
@@ -350,6 +498,9 @@
     player.sprite.state = "idle";
     player.sprite.frame = 0;
     player.sprite.timer = 0;
+    footstepTimer = 0;
+    thermalFlashTimer = 0;
+    visualParticles.length = 0;
     hypsometerNodes.forEach((node) => {
       node.indicatorVisibility = 1;
       node.activated = false;
@@ -429,6 +580,14 @@
     if (player.grounded) {
       player.velocityY = JUMP_FORCE;
       player.grounded = false;
+      playSound("jump");
+      spawnParticles(
+        player.x + player.width / 2,
+        player.y + player.height,
+        5,
+        "#e2b87e",
+        36
+      );
     }
   }
 
@@ -482,10 +641,13 @@
         : "ALL CALIBRATION ATTEMPTS ARE AVAILABLE",
       true
     );
+    if (restoredAttempts) playSound("activate");
   }
 
   function failCalibrationAttempt(node, reason) {
     if (node.calibrationAttempts <= 0) return;
+    playSound("error");
+    spawnParticles(node.x + node.width / 2, node.y + node.height / 2, 6, "#ff9a76", 42);
     node.calibrationAttempts -= 1;
     node.calibrating = false;
     node.calibrationProgress = 0;
@@ -615,6 +777,14 @@
       }
       node.activated = true;
       node.tube.active = true;
+      playSound("activate");
+      spawnParticles(
+        node.x + node.width / 2,
+        node.y - 23,
+        9,
+        "#f3d283",
+        48
+      );
       setCalibrationFeedback(
         `${node.label.toUpperCase()} ACTIVATED - STABILIZE TUBE`,
         true
@@ -1007,6 +1177,7 @@
   }
 
   window.addEventListener("keydown", (event) => {
+    initializeAudio();
     const key = event.key.toLowerCase();
     if (["arrowleft", "arrowright", "arrowup", " "].includes(key)) {
       event.preventDefault();
@@ -1160,6 +1331,8 @@
 
   function update(delta) {
     animationTime += delta;
+    updateVisualParticles(delta);
+    thermalFlashTimer = Math.max(0, thermalFlashTimer - delta);
     thermalWarningTimer = Math.max(0, thermalWarningTimer - delta);
     calibrationFeedbackTimer = Math.max(0, calibrationFeedbackTimer - delta);
     if (finalPuzzleActive) return;
@@ -1177,6 +1350,8 @@
           node.activated && !node.calibrationComplete && node.tube.stabilized
         )) {
       setCalibrationFeedback("KILN ENTERED CALIBRATION RANGE", true);
+      playSound("stabilize");
+      spawnParticles(68, 210, 8, "#f3d283", 40);
     }
     updateThermalCracks(delta);
     updateMovingPlatforms(delta);
@@ -1187,6 +1362,8 @@
       const tubeWasStabilized = node.tube.stabilized;
       updateHypsometerTube(node.tube, delta);
       if (!tubeWasStabilized && node.tube.stabilized) {
+        playSound("stabilize");
+        spawnParticles(node.x + node.width / 2, node.y - 28, 10, "#8fc6c3", 42);
         setCalibrationFeedback(
           `${node.label.toUpperCase()} TUBE STABLE - WAIT FOR ${getCalibrationTemperatureRangeText()}`,
           true
@@ -1195,9 +1372,29 @@
       const wasCalibrated = node.calibrationComplete;
       updateNodeCalibration(node, delta);
       if (!wasCalibrated && node.calibrationComplete) {
+        playSound("calibrate");
+        spawnParticles(node.x + node.width / 2, node.y + node.height / 2, 14, "#f3d283", 55);
         setCalibrationFeedback(`${node.label.toUpperCase()} CALIBRATION SUCCESS`, true);
       }
+      const wasMeasured = node.measured;
       updateNodeMeasurement(node, delta);
+      if (!wasMeasured && node.measured) {
+        const measurementCorrect = getNodeMeasurementStatus(node) === "CORRECT";
+        playSound(measurementCorrect ? "measure" : "error");
+        spawnParticles(
+          node.x + node.width / 2,
+          node.y + node.height / 2,
+          measurementCorrect ? 14 : 7,
+          measurementCorrect ? "#8fc6c3" : "#ff9a76",
+          58
+        );
+        setCalibrationFeedback(
+          measurementCorrect
+            ? `${node.label.toUpperCase()} MEASUREMENT VERIFIED`
+            : `${node.label.toUpperCase()} MEASURED - RETAKE FOR ACCURACY`,
+          measurementCorrect
+        );
+      }
     });
     updateFinalMeasurementState();
     const allElevationMeasurementsCorrect = hypsometerNodes.every(
@@ -1299,6 +1496,7 @@
     resolveKilnObjectOverlap(previousHitbox);
     player.previousY = player.y;
     updatePlayerAnimation(delta);
+    updateFootsteps(delta);
     updateMovingTargetContacts(getPlayerHitbox());
 
     if (player.invulnerable > 0) {
@@ -1324,6 +1522,9 @@
   }
 
   function handleThermalCrackHit(crack) {
+    playSound("hazard");
+    thermalFlashTimer = 0.32;
+    spawnParticles(crack.x, crack.y, 22, "#ff7048", 92);
     let interruptedMeasurement = false;
     hypsometerNodes.forEach((node) => {
       if (!node.measuring) return;
@@ -1391,7 +1592,12 @@
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
     const glow = ctx.createRadialGradient(500, 485, 20, 500, 485, 520);
-    glow.addColorStop(0, currentPhase.name === "FIRING" ? "#ff6d3034" : "#f8a0441c");
+    const kilnPulse = 0.9 + Math.sin(animationTime * 2.1) * 0.08;
+    const glowStrength = currentPhase.name === "FIRING" ? 0.2 : 0.11;
+    glow.addColorStop(
+      0,
+      `rgba(255, 109, 48, ${glowStrength * kilnPulse})`
+    );
     glow.addColorStop(1, "#f08c2000");
     ctx.fillStyle = glow;
     ctx.fillRect(0, 90, WIDTH, HEIGHT - 90);
@@ -1731,6 +1937,16 @@
       const tubeY = y - tubeHeight - 4;
       const liquidHeight = (tubeHeight - 4) * tube.liquidLevel;
 
+      if (tube.active) {
+        ctx.save();
+        ctx.globalAlpha = 0.16 + Math.sin(animationTime * 4 + x) * 0.035;
+        ctx.fillStyle = tube.stabilized ? "#8fc6c3" : "#f39b5d";
+        ctx.shadowColor = ctx.fillStyle;
+        ctx.shadowBlur = 12;
+        ctx.fillRect(tubeX - 3, tubeY - 2, tubeWidth + 6, tubeHeight + 4);
+        ctx.restore();
+      }
+
       ctx.fillStyle = "#b17b50";
       ctx.fillRect(x + width / 2 - 1, y - 4, 2, 5);
       ctx.fillStyle = "#20171a";
@@ -1802,7 +2018,10 @@
 
       ctx.fillStyle = statusColor;
       ctx.beginPath();
-      ctx.arc(x + width - 5, y + height - 5, 2, 0, Math.PI * 2);
+      const statePulse = node.calibrating
+        ? 2.8 + Math.sin(animationTime * 9) * 0.8
+        : 2;
+      ctx.arc(x + width - 5, y + height - 5, statePulse, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = "#f0d7b8";
@@ -1842,8 +2061,15 @@
       ctx.shadowColor = "#ffb94e";
       ctx.shadowBlur = 10;
       ctx.beginPath();
-      ctx.arc(target.x, target.y, 7, 0, Math.PI * 2);
+      const targetPulse = 6 + Math.sin(animationTime * 6 + target.y * 0.02) * 1.2;
+      ctx.arc(target.x, target.y, targetPulse, 0, Math.PI * 2);
       ctx.fill();
+      ctx.strokeStyle = "#fff1bd";
+      ctx.globalAlpha = node.indicatorVisibility * 0.65;
+      ctx.beginPath();
+      ctx.arc(target.x, target.y, targetPulse + 3 + Math.sin(animationTime * 5) * 1.2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = node.indicatorVisibility;
       ctx.shadowBlur = 0;
       if (target.playerContact) {
         ctx.strokeStyle = "#b8f0df";
@@ -2112,11 +2338,14 @@
     const options = getFinalElevationOptions(finalPuzzleProgress);
     const selectedDifference = options[finalPuzzleSelectedOption];
     if (Math.abs(selectedDifference - difference) > 0.05 + Number.EPSILON) {
+      playSound("error");
       finalPuzzleFeedback = "Incorrect. Recheck the measured elevations and try again.";
       finalPuzzleFeedbackSuccess = false;
       return;
     }
 
+    playSound("measure");
+    spawnParticles(exit.x + exit.width / 2, exit.y + exit.height / 2, 8, "#8fc6c3", 48);
     finalPuzzleProgress += 1;
     finalPuzzleSelectedOption = 0;
     finalPuzzleFeedbackSuccess = true;
@@ -2125,6 +2354,7 @@
       finalMeasurementResult =
         `${finalPuzzleProgress}/${FINAL_ELEVATION_PAIRS.length} elevation differences correct`;
       finalPuzzleFeedback = "All three elevation differences are correct.";
+      spawnParticles(exit.x + exit.width / 2, exit.y + exit.height / 2, 20, "#f3d283", 80);
       return;
     }
     finalPuzzleFeedback =
@@ -2222,9 +2452,26 @@
         : status.startsWith("MEASURING")
           ? colors.MEASURING
           : colors[status] || "#f3d283";
+    if (status.startsWith("CORRECT") || status.startsWith("MEASURING")) {
+      const pulse = 0.5 + (Math.sin(animationTime * 7) + 1) * 0.25;
+      ctx.save();
+      ctx.globalAlpha = pulse;
+      ctx.strokeStyle = indicatorColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(x, y, 5 + pulse * 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     ctx.fillStyle = indicatorColor;
     ctx.beginPath();
-    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.arc(
+      x,
+      y,
+      status.startsWith("CORRECT") ? 4 + Math.sin(animationTime * 7) * 0.45 : 4,
+      0,
+      Math.PI * 2
+    );
     ctx.fill();
     ctx.fillStyle = "#f3e5d1";
     ctx.font = "bold 9px Segoe UI, sans-serif";
@@ -2545,6 +2792,15 @@
       WIDTH / 2,
       warning.y + 47
     );
+    ctx.restore();
+  }
+
+  function drawThermalFlash() {
+    if (thermalFlashTimer <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = (thermalFlashTimer / 0.32) * 0.12;
+    ctx.fillStyle = "#ff3b22";
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
     ctx.restore();
   }
 
@@ -2890,6 +3146,8 @@
     drawExit();
     seals.forEach(drawSeal);
     drawPlayer();
+    drawVisualParticles();
+    drawThermalFlash();
     drawHypsometerPrompt();
     drawCalibrationResetPrompt();
     drawHud();
