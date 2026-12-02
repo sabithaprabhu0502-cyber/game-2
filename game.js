@@ -20,6 +20,8 @@
   const REQUIRED_TEMPERATURE_STABILITY = 0.8;
   const CALIBRATION_TEMPERATURE_TOLERANCE = 20;
   const REQUIRED_TARGET_VISIBILITY = 0.58;
+  const FOG_VISIBILITY_RAMP_START =
+    (1 - REQUIRED_TARGET_VISIBILITY) / 0.52;
   const PHASES = [
     { name: "WARMING", duration: 5, color: "#f29b55", targetTemperature: 780 },
     { name: "FIRING", duration: 4, color: "#ff634b", targetTemperature: 930 },
@@ -223,8 +225,8 @@
   });
   const fog = {
     density: 0.12,
-    maximumDensity: 0.62,
-    densityGrowthRate: 0.018,
+    maximumDensity: 1,
+    densityGrowthRate: 0.014,
     direction: 1,
     speed: 9,
     visibility: 0.94,
@@ -321,6 +323,7 @@
   let calibrationFeedbackMessage = "ACTIVATE NODE A";
   let calibrationFeedbackSuccess = false;
   let calibrationFeedbackTimer = 0;
+  let fogChallengeFailed = false;
   let lives = 3;
   let lastFrame = 0;
   let animationTime = 0;
@@ -342,6 +345,7 @@
     player.sprite.frame = 0;
     player.sprite.timer = 0;
     hypsometerNodes.forEach((node) => {
+      node.indicatorVisibility = 1;
       node.activated = false;
       node.calibrated = false;
       node.calibrationComplete = false;
@@ -371,6 +375,14 @@
       target.direction = index % 2 === 0 ? 1 : -1;
       target.playerContact = false;
     });
+    fog.density = 0.12;
+    fog.visibility = 1 - fog.density * 0.52;
+    fog.direction = 1;
+    fog.particles.forEach((particle, index) => {
+      const node = hypsometerNodes[index % hypsometerNodes.length];
+      particle.x = (index * 163 + 37) % WIDTH;
+      particle.y = node.y + node.height / 2 + ((index % 5) - 2) * 23;
+    });
     movingPlatforms.forEach((platform, index) => {
       platform.direction = index === 1 ? -1 : 1;
       platform.x = platform.direction > 0 ? platform.minX : platform.maxX;
@@ -393,6 +405,7 @@
     calibrationFeedbackMessage = "ACTIVATE NODE A";
     calibrationFeedbackSuccess = false;
     calibrationFeedbackTimer = 0;
+    fogChallengeFailed = false;
     lives = 3;
   }
 
@@ -1048,7 +1061,16 @@
       fog.maximumDensity,
       fog.density + fog.densityGrowthRate * delta
     );
-    fog.visibility = 1 - fog.density * 0.52;
+    if (fog.density <= FOG_VISIBILITY_RAMP_START) {
+      fog.visibility = 1 - fog.density * 0.52;
+    } else {
+      const remainingVisibility = Math.max(
+        0,
+        (fog.maximumDensity - fog.density) /
+          (fog.maximumDensity - FOG_VISIBILITY_RAMP_START)
+      );
+      fog.visibility = REQUIRED_TARGET_VISIBILITY * remainingVisibility;
+    }
     fog.particles.forEach((particle) => {
       particle.x += fog.direction * fog.speed * particle.speedFactor * delta;
       particle.y += Math.sin(animationTime * 0.35 + particle.phase) * 1.2 * delta;
@@ -1103,11 +1125,9 @@
       });
 
       const targetVisibility = Math.max(0, fog.visibility - localFogOcclusion);
-      node.indicatorVisibility = moveTowards(
-        node.indicatorVisibility,
-        targetVisibility,
-        delta * 1.5
-      );
+      node.indicatorVisibility = fog.density >= fog.maximumDensity
+        ? 0
+        : moveTowards(node.indicatorVisibility, targetVisibility, delta * 1.5);
     });
   }
 
@@ -1152,6 +1172,16 @@
       updateNodeMeasurement(node, delta);
     });
     updateFinalMeasurementState();
+    const allElevationMeasurementsCorrect = hypsometerNodes.every(
+      (node) => getNodeMeasurementStatus(node) === "CORRECT"
+    );
+    if (fog.density >= fog.maximumDensity &&
+        !allElevationMeasurementsCorrect) {
+      fogChallengeFailed = true;
+      gameStatus = "lost";
+      keys.clear();
+      return;
+    }
 
     if (player.grounded) {
       const supportingPlatform = movingPlatforms.find(
@@ -1770,7 +1800,7 @@
       if (!node) return;
 
       ctx.save();
-      ctx.globalAlpha = 0.45 + node.indicatorVisibility * 0.55;
+      ctx.globalAlpha = node.indicatorVisibility;
       ctx.strokeStyle = "#ffcf77";
       ctx.fillStyle = "#ffcf77";
       ctx.lineWidth = 1.5;
@@ -2570,6 +2600,13 @@
       ? "#ff7551"
       : "#d7bca2";
     ctx.fillText(`CAL TRIES ${getCalibrationAttemptSummary()}`, 480, 91);
+    ctx.fillStyle = fog.density >= 0.65 ? "#ff9a76" : "#d7bca2";
+    ctx.font = "bold 9px Segoe UI, sans-serif";
+    ctx.fillText(`FOG ${Math.round(fog.density * 100)}%`, 650, 91);
+    ctx.fillStyle = "#493632";
+    ctx.fillRect(704, 88, 166, 6);
+    ctx.fillStyle = fog.density >= 0.65 ? "#ff7551" : "#8fc6c3";
+    ctx.fillRect(704, 88, 166 * fog.density, 6);
 
     ctx.fillStyle = "#f7e6cb";
     ctx.font = "bold 13px Segoe UI, sans-serif";
@@ -2619,15 +2656,32 @@
 
   function drawOverlay() {
     if (gameStatus === "playing") return;
+    const fogFailed = gameStatus === "lost" && fogChallengeFailed;
     ctx.fillStyle = "#120d12bd";
     ctx.fillRect(28, 30, 904, 582);
     ctx.textAlign = "center";
     ctx.fillStyle = gameStatus === "won" ? "#ffe5a7" : "#ffb08e";
     ctx.font = "bold 38px Georgia, serif";
-    ctx.fillText(gameStatus === "won" ? "A PERFECT FIRING" : "THE KILN WENT COLD", WIDTH / 2, 270);
+    ctx.fillText(
+      gameStatus === "won"
+        ? "A PERFECT FIRING"
+        : fogFailed
+          ? "THE FOG HID THE TARGETS"
+          : "THE KILN WENT COLD",
+      WIDTH / 2,
+      270
+    );
     ctx.fillStyle = "#f7e6cb";
     ctx.font = "17px Segoe UI, sans-serif";
-    ctx.fillText(gameStatus === "won" ? "All three seals are home. Beautiful work." : "Your little pot needs another try.", WIDTH / 2, 310);
+    ctx.fillText(
+      gameStatus === "won"
+        ? "All three seals are home. Beautiful work."
+        : fogFailed
+          ? "Elevation readings were incomplete when the targets disappeared."
+          : "Your little pot needs another try.",
+      WIDTH / 2,
+      310
+    );
     ctx.fillStyle = "#d7bca2";
     ctx.font = "14px Segoe UI, sans-serif";
     ctx.fillText("Press R or jump to play again", WIDTH / 2, 350);
