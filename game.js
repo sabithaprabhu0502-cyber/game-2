@@ -81,7 +81,8 @@
       id: "node-a", label: "Node A", letter: "A", x: 364, y: 351,
       width: 32, height: 34, interactionRadius: 58,
       elevation: 2.4, elevationReading: null,
-      activated: false, calibrated: false, measured: false, result: null,
+      activated: false, calibrated: false, calibrating: false,
+      calibrationProgress: 0, measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 82, heatRate: 18,
         pressureReading: 980, targetPressure: 1005, ambientPressure: 980,
@@ -94,7 +95,8 @@
       id: "node-b", label: "Node B", letter: "B", x: 620, y: 264,
       width: 32, height: 34, interactionRadius: 58,
       elevation: 5.1, elevationReading: null,
-      activated: false, calibrated: false, measured: false, result: null,
+      activated: false, calibrated: false, calibrating: false,
+      calibrationProgress: 0, measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 96, heatRate: 19,
         pressureReading: 980, targetPressure: 1016, ambientPressure: 980,
@@ -107,7 +109,8 @@
       id: "node-c", label: "Node C", letter: "C", x: 779, y: 177,
       width: 32, height: 34, interactionRadius: 58,
       elevation: 7.8, elevationReading: null,
-      activated: false, calibrated: false, measured: false, result: null,
+      activated: false, calibrated: false, calibrating: false,
+      calibrationProgress: 0, measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 108, heatRate: 20,
         pressureReading: 980, targetPressure: 1032, ambientPressure: 980,
@@ -167,6 +170,8 @@
     hypsometerNodes.forEach((node) => {
       node.activated = false;
       node.calibrated = false;
+      node.calibrating = false;
+      node.calibrationProgress = 0;
       node.measured = false;
       node.result = null;
       node.elevationReading = null;
@@ -230,7 +235,7 @@
     } else if (node.tube.stabilized &&
         !node.calibrated &&
         temperatureStability >= REQUIRED_TEMPERATURE_STABILITY) {
-      node.calibrated = true;
+      node.calibrating = true;
     } else if (node.tube.stabilized && node.calibrated && !node.measured) {
       node.measured = true;
       node.result = `${node.tube.pressureReading.toFixed(1)} hPa`;
@@ -280,6 +285,21 @@
     if (tube.stabilized) tube.boiling = false;
 
     tube.liquidLevel = Math.max(0.12, Math.min(0.88, 0.12 + pressureProgress * 0.72));
+  }
+
+  function updateNodeCalibration(node, delta) {
+    if (!node.calibrating ||
+        node.calibrated ||
+        !node.tube.stabilized ||
+        temperatureStability < REQUIRED_TEMPERATURE_STABILITY) {
+      return;
+    }
+
+    node.calibrationProgress = Math.min(1, node.calibrationProgress + delta / 1.25);
+    if (node.calibrationProgress >= 1) {
+      node.calibrating = false;
+      node.calibrated = true;
+    }
   }
 
   function moveTowards(value, target, amount) {
@@ -387,7 +407,10 @@
     if (gameStatus !== "playing") return;
     updatePhase(delta);
     updateKilnTemperature(delta);
-    hypsometerNodes.forEach((node) => updateHypsometerTube(node.tube, delta));
+    hypsometerNodes.forEach((node) => {
+      updateHypsometerTube(node.tube, delta);
+      updateNodeCalibration(node, delta);
+    });
 
     const movingLeft = keys.has("a") || keys.has("arrowleft");
     const movingRight = keys.has("d") || keys.has("arrowright");
