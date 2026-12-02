@@ -22,6 +22,7 @@
   const REQUIRED_TARGET_VISIBILITY = 0.58;
   const FOG_VISIBILITY_RAMP_START =
     (1 - REQUIRED_TARGET_VISIBILITY) / 0.52;
+  const FINAL_ELEVATION_PAIRS = [[0, 1], [1, 2], [0, 2]];
   const PHASES = [
     { name: "WARMING", duration: 5, color: "#f29b55", targetTemperature: 780 },
     { name: "FIRING", duration: 4, color: "#ff634b", targetTemperature: 930 },
@@ -318,6 +319,11 @@
   let finalMeasurementUnlocked = false;
   let finalMeasurementComplete = false;
   let finalMeasurementResult = null;
+  let finalPuzzleActive = false;
+  let finalPuzzleProgress = 0;
+  let finalPuzzleSelectedOption = 0;
+  let finalPuzzleFeedback = "";
+  let finalPuzzleFeedbackSuccess = false;
   let thermalWarningTimer = 0;
   let thermalWarningMessage = "";
   let calibrationFeedbackMessage = "ACTIVATE NODE A";
@@ -400,6 +406,11 @@
     finalMeasurementUnlocked = false;
     finalMeasurementComplete = false;
     finalMeasurementResult = null;
+    finalPuzzleActive = false;
+    finalPuzzleProgress = 0;
+    finalPuzzleSelectedOption = 0;
+    finalPuzzleFeedback = "";
+    finalPuzzleFeedbackSuccess = false;
     thermalWarningTimer = 0;
     thermalWarningMessage = "";
     calibrationFeedbackMessage = "ACTIVATE NODE A";
@@ -572,13 +583,16 @@
 
   function interactWithNearestHypsometerNode() {
     if (gameStatus !== "playing" || player.recoveryTimer > 0) return;
+    if (finalPuzzleActive) {
+      submitFinalElevationAnswer();
+      return;
+    }
     if (finalMeasurementUnlocked &&
         !finalMeasurementComplete &&
         isNearFinalMeasurementStation()) {
-      const readings = hypsometerNodes.map((node) => node.elevationReading);
-      const elevationSpan = Math.max(...readings) - Math.min(...readings);
-      finalMeasurementResult = `${elevationSpan.toFixed(1)} m total elevation span`;
-      finalMeasurementComplete = true;
+      finalPuzzleActive = true;
+      finalPuzzleFeedback = "Select the correct difference, then press E to submit.";
+      finalPuzzleFeedbackSuccess = true;
       return;
     }
     if (isNearCalibrationResetStation()) {
@@ -997,6 +1011,19 @@
     if (["arrowleft", "arrowright", "arrowup", " "].includes(key)) {
       event.preventDefault();
     }
+    if (finalPuzzleActive) {
+      if (["1", "2", "3"].includes(key)) {
+        finalPuzzleSelectedOption = Number(key) - 1;
+      } else if (key === "e" && !event.repeat) {
+        submitFinalElevationAnswer();
+      } else if (key === "escape") {
+        finalPuzzleActive = false;
+        keys.clear();
+      } else if (key === "r") {
+        restart();
+      }
+      return;
+    }
     keys.add(key);
     if (key === " " || key === "arrowup" || key === "w") {
       if (!event.repeat) jump();
@@ -1007,7 +1034,7 @@
     if (key === "e" && !event.repeat) {
       interactWithNearestHypsometerNode();
     }
-    if (key === "c" && !event.repeat) {
+    if (key === "c" && !event.repeat && !finalPuzzleActive) {
       comparisonVisible = !comparisonVisible;
     }
     if (key === "r") restart();
@@ -1135,6 +1162,7 @@
     animationTime += delta;
     thermalWarningTimer = Math.max(0, thermalWarningTimer - delta);
     calibrationFeedbackTimer = Math.max(0, calibrationFeedbackTimer - delta);
+    if (finalPuzzleActive) return;
     if (gameStatus !== "playing") return;
     player.recoveryTimer = Math.max(0, player.recoveryTimer - delta);
     const wasCalibrationTemperatureValid = isCalibrationTemperatureValid();
@@ -1979,7 +2007,7 @@
   }
 
   function drawFinalMeasurementPrompt() {
-    if (!isNearFinalMeasurementStation()) return;
+    if (finalPuzzleActive || !isNearFinalMeasurementStation()) return;
 
     const message = getFinalStageMessage();
     ctx.save();
@@ -2046,6 +2074,63 @@
       : "INCORRECT";
   }
 
+  function getFinalElevationPair(questionIndex) {
+    const [firstIndex, secondIndex] = FINAL_ELEVATION_PAIRS[questionIndex];
+    const first = hypsometerNodes[firstIndex];
+    const second = hypsometerNodes[secondIndex];
+    return {
+      first,
+      second,
+      difference: Math.abs(first.elevationReading - second.elevationReading)
+    };
+  }
+
+  function getFinalElevationOptions(questionIndex) {
+    const difference = getFinalElevationPair(questionIndex).difference;
+    const roundedDifference = Number(difference.toFixed(1));
+    const correctIndex = (questionIndex + 1) % 3;
+    const distractors = [
+      Number((roundedDifference - 0.5).toFixed(1)),
+      Number((roundedDifference + 0.5).toFixed(1))
+    ];
+    let distractorIndex = 0;
+    return [0, 1, 2].map((optionIndex) => {
+      if (optionIndex === correctIndex) {
+        return roundedDifference;
+      }
+      return distractors[distractorIndex++];
+    });
+  }
+
+  function submitFinalElevationAnswer() {
+    if (!finalPuzzleActive ||
+        finalPuzzleProgress >= FINAL_ELEVATION_PAIRS.length) {
+      return;
+    }
+
+    const { difference } = getFinalElevationPair(finalPuzzleProgress);
+    const options = getFinalElevationOptions(finalPuzzleProgress);
+    const selectedDifference = options[finalPuzzleSelectedOption];
+    if (Math.abs(selectedDifference - difference) > 0.05 + Number.EPSILON) {
+      finalPuzzleFeedback = "Incorrect. Recheck the measured elevations and try again.";
+      finalPuzzleFeedbackSuccess = false;
+      return;
+    }
+
+    finalPuzzleProgress += 1;
+    finalPuzzleSelectedOption = 0;
+    finalPuzzleFeedbackSuccess = true;
+    if (finalPuzzleProgress === FINAL_ELEVATION_PAIRS.length) {
+      finalMeasurementComplete = true;
+      finalMeasurementResult =
+        `${finalPuzzleProgress}/${FINAL_ELEVATION_PAIRS.length} elevation differences correct`;
+      finalPuzzleFeedback = "All three elevation differences are correct.";
+      return;
+    }
+    finalPuzzleFeedback =
+      `Correct! Progress ${finalPuzzleProgress}/${FINAL_ELEVATION_PAIRS.length}.`;
+  }
+
   function updateFinalMeasurementState() {
     const allCalibrated = hypsometerNodes.every((node) => node.calibrationComplete);
     const allReadingsCaptured = hypsometerNodes.every((node) =>
@@ -2072,7 +2157,7 @@
       return `FINAL MEASUREMENT COMPLETE - ${finalMeasurementResult}`;
     }
     if (finalMeasurementUnlocked) {
-      return "E  TAKE FINAL MEASUREMENT AT THE EXIT";
+      return "E  START ELEVATION DIFFERENCE PUZZLE";
     }
 
     const nextCalibrationNode = getNextCalibrationNode();
@@ -2296,9 +2381,11 @@
     pairs.forEach((pair, index) => {
       const [first, second] = pair;
       const status = getPairMeasurementStatus(first, second);
-      const difference = status !== "INCOMPLETE"
+      const difference = finalMeasurementComplete && status === "CORRECT"
         ? `${Math.abs(first.elevationReading - second.elevationReading).toFixed(1)} m`
-        : "--";
+        : status === "INCOMPLETE"
+          ? "--"
+          : "SOLVE";
       const rowY = panel.y + 247 + index * 21;
       ctx.fillStyle = "#d7bca2";
       ctx.font = "11px Segoe UI, sans-serif";
@@ -2327,6 +2414,107 @@
     ctx.fillStyle = "#a98569";
     ctx.font = "10px Segoe UI, sans-serif";
     ctx.fillText("C  close console", panel.x + 22, panel.y + panel.height - 15);
+  }
+
+  function drawFinalElevationPuzzle() {
+    if (!finalPuzzleActive) return;
+
+    const panel = { x: 170, y: 100, width: 620, height: 440 };
+    ctx.save();
+    ctx.fillStyle = "#160f16f5";
+    ctx.fillRect(panel.x, panel.y, panel.width, panel.height);
+    ctx.strokeStyle = "#f3d283";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(panel.x + 1, panel.y + 1, panel.width - 2, panel.height - 2);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    ctx.fillStyle = "#ffe5bf";
+    ctx.font = "bold 21px Georgia, serif";
+    ctx.fillText("FINAL ELEVATION PUZZLE", WIDTH / 2, panel.y + 32);
+    ctx.fillStyle = "#c9ab91";
+    ctx.font = "11px Segoe UI, sans-serif";
+    ctx.fillText(
+      "Use the measured node elevations to calculate each difference.",
+      WIDTH / 2,
+      panel.y + 57
+    );
+
+    ctx.fillStyle = "#f7e6cb";
+    ctx.font = "bold 11px Segoe UI, sans-serif";
+    ctx.fillText("MEASURED ELEVATIONS", WIDTH / 2, panel.y + 91);
+    hypsometerNodes.forEach((node, index) => {
+      const cellX = panel.x + 38 + index * 184;
+      ctx.fillStyle = "#251b20";
+      ctx.fillRect(cellX, panel.y + 108, 168, 48);
+      ctx.strokeStyle = "#8b6653";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cellX + 0.5, panel.y + 108.5, 167, 47);
+      ctx.fillStyle = "#c9ab91";
+      ctx.font = "10px Segoe UI, sans-serif";
+      ctx.fillText(node.label, cellX + 84, panel.y + 122);
+      ctx.fillStyle = "#fff1d5";
+      ctx.font = "bold 16px Segoe UI, sans-serif";
+      ctx.fillText(
+        node.elevationReading === null
+          ? "--"
+          : `${node.elevationReading.toFixed(1)} m`,
+        cellX + 84,
+        panel.y + 142
+      );
+    });
+
+    const complete = finalPuzzleProgress >= FINAL_ELEVATION_PAIRS.length;
+    if (!complete) {
+      const { first, second } = getFinalElevationPair(finalPuzzleProgress);
+      const options = getFinalElevationOptions(finalPuzzleProgress);
+      ctx.fillStyle = "#c9ab91";
+      ctx.font = "bold 10px Segoe UI, sans-serif";
+      ctx.fillText(
+        `QUESTION ${finalPuzzleProgress + 1} / ${FINAL_ELEVATION_PAIRS.length}`,
+        WIDTH / 2,
+        panel.y + 183
+      );
+      ctx.fillStyle = "#ffe5bf";
+      ctx.font = "bold 15px Segoe UI, sans-serif";
+      ctx.fillText(
+        `What is the elevation difference between ${first.label} and ${second.label}?`,
+        WIDTH / 2,
+        panel.y + 212
+      );
+
+      options.forEach((difference, index) => {
+        const x = panel.x + 32 + index * 184;
+        const y = panel.y + 240;
+        ctx.fillStyle = index === finalPuzzleSelectedOption ? "#493632" : "#251b20";
+        ctx.fillRect(x, y, 170, 68);
+        ctx.strokeStyle = index === finalPuzzleSelectedOption ? "#f3d283" : "#8b6653";
+        ctx.lineWidth = index === finalPuzzleSelectedOption ? 2 : 1;
+        ctx.strokeRect(x + 0.5, y + 0.5, 169, 67);
+        ctx.fillStyle = "#c9ab91";
+        ctx.font = "10px Segoe UI, sans-serif";
+        ctx.fillText(`PRESS ${index + 1}`, x + 85, y + 17);
+        ctx.fillStyle = "#fff1d5";
+        ctx.font = "bold 17px Segoe UI, sans-serif";
+        ctx.fillText(`${difference.toFixed(1)} m`, x + 85, y + 45);
+      });
+
+      ctx.fillStyle = finalPuzzleFeedbackSuccess ? "#8fc6c3" : "#ff9a76";
+      ctx.font = "bold 11px Segoe UI, sans-serif";
+      ctx.fillText(finalPuzzleFeedback, WIDTH / 2, panel.y + 336);
+      ctx.fillStyle = "#c9ab91";
+      ctx.font = "10px Segoe UI, sans-serif";
+      ctx.fillText("1-3 choose   E submit   ESC close", WIDTH / 2, panel.y + 393);
+    } else {
+      ctx.fillStyle = "#8fc6c3";
+      ctx.font = "bold 16px Segoe UI, sans-serif";
+      ctx.fillText("All three elevation differences are correct!", WIDTH / 2, panel.y + 230);
+      ctx.fillStyle = "#c9ab91";
+      ctx.font = "11px Segoe UI, sans-serif";
+      ctx.fillText("Press ESC to leave the puzzle and complete the kiln run.", WIDTH / 2, panel.y + 270);
+    }
+
+    ctx.restore();
   }
 
   function drawThermalWarning() {
@@ -2711,6 +2899,7 @@
     drawTargetVisibilityWarning();
     drawCalibrationFeedback();
     drawFinalMeasurementPrompt();
+    drawFinalElevationPuzzle();
   }
 
   function frame(timestamp) {
