@@ -6,6 +6,10 @@
   const WIDTH = canvas.width;
   const HEIGHT = canvas.height;
   const FLOOR_Y = 570;
+  const PLAYER_WIDTH = 27;
+  const PLAYER_HEIGHT = 36;
+  const PLAYER_LEFT_BOUNDARY = 34;
+  const PLAYER_RIGHT_BOUNDARY = WIDTH - PLAYER_LEFT_BOUNDARY - PLAYER_WIDTH;
   const GRAVITY = 1800;
   const PLAYER_SPEED = 240;
   const HORIZONTAL_ACCELERATION = 1600;
@@ -13,7 +17,8 @@
   const JUMP_FORCE = -760;
   const KILN_TEMPERATURE_MIN = 600;
   const KILN_TEMPERATURE_MAX = 1050;
-  const REQUIRED_TEMPERATURE_STABILITY = 0.72;
+  const REQUIRED_TEMPERATURE_STABILITY = 0.8;
+  const CALIBRATION_TEMPERATURE_TOLERANCE = 20;
   const REQUIRED_TARGET_VISIBILITY = 0.58;
   const PHASES = [
     { name: "WARMING", duration: 5, color: "#f29b55", targetTemperature: 780 },
@@ -174,9 +179,12 @@
   const kilnObjectColliders = [
     ...measurementStations.map((station) => ({
       id: station.id,
-      x: station.x,
+      x: Math.max(station.x, PLAYER_LEFT_BOUNDARY + PLAYER_WIDTH),
       y: station.y,
-      width: station.width,
+      width: Math.min(
+        station.x + station.width,
+        PLAYER_RIGHT_BOUNDARY
+      ) - Math.max(station.x, PLAYER_LEFT_BOUNDARY + PLAYER_WIDTH),
       height: station.height
     })),
     ...potteryObjects.map((pot) => ({
@@ -272,11 +280,11 @@
   const keys = new Set();
   const player = {
     x: 65,
-    y: FLOOR_Y - 36,
-    previousY: FLOOR_Y - 36,
-    width: 27,
-    height: 36,
-    hitbox: { offsetX: 0, offsetY: 0, width: 27, height: 36 },
+    y: FLOOR_Y - PLAYER_HEIGHT,
+    previousY: FLOOR_Y - PLAYER_HEIGHT,
+    width: PLAYER_WIDTH,
+    height: PLAYER_HEIGHT,
+    hitbox: { offsetX: 0, offsetY: 0, width: PLAYER_WIDTH, height: PLAYER_HEIGHT },
     velocityX: 0,
     velocityY: 0,
     grounded: true,
@@ -301,6 +309,9 @@
   let finalMeasurementResult = null;
   let thermalWarningTimer = 0;
   let thermalWarningMessage = "";
+  let calibrationFeedbackMessage = "ACTIVATE NODE A";
+  let calibrationFeedbackSuccess = false;
+  let calibrationFeedbackTimer = 0;
   let lives = 3;
   let lastFrame = 0;
   let animationTime = 0;
@@ -369,6 +380,9 @@
     finalMeasurementResult = null;
     thermalWarningTimer = 0;
     thermalWarningMessage = "";
+    calibrationFeedbackMessage = "ACTIVATE NODE A";
+    calibrationFeedbackSuccess = false;
+    calibrationFeedbackTimer = 0;
     lives = 3;
   }
 
@@ -418,11 +432,40 @@
     return hypsometerNodes.find((node) => !node.calibrationComplete) || null;
   }
 
+  function getNextActivationNode() {
+    return hypsometerNodes.find((node) => !node.activated) || null;
+  }
+
+  function isCalibrationTemperatureValid() {
+    const temperatureRange = getCalibrationTemperatureRange();
+    return temperatureStability >= REQUIRED_TEMPERATURE_STABILITY &&
+      currentTemperature >= temperatureRange.minimum &&
+      currentTemperature <= temperatureRange.maximum;
+  }
+
+  function getCalibrationTemperatureRange() {
+    return {
+      minimum: targetTemperature - CALIBRATION_TEMPERATURE_TOLERANCE,
+      maximum: targetTemperature + CALIBRATION_TEMPERATURE_TOLERANCE
+    };
+  }
+
+  function getCalibrationTemperatureRangeText() {
+    const range = getCalibrationTemperatureRange();
+    return `${Math.round(range.minimum)}-${Math.round(range.maximum)} C`;
+  }
+
+  function setCalibrationFeedback(message, success) {
+    calibrationFeedbackMessage = message;
+    calibrationFeedbackSuccess = success;
+    calibrationFeedbackTimer = 2.4;
+  }
+
   function getCalibrationSequenceInstruction(node) {
     if (!node.activated) return `ACTIVATE ${node.label}`;
     if (!node.tube.stabilized) return `WAIT FOR ${node.label.toUpperCase()} STABILIZATION`;
-    if (temperatureStability < REQUIRED_TEMPERATURE_STABILITY) {
-      return "WAIT FOR KILN STABILITY";
+    if (!isCalibrationTemperatureValid()) {
+      return "WAIT FOR CALIBRATION TEMPERATURE";
     }
     return `CALIBRATE ${node.label}`;
   }
@@ -474,19 +517,61 @@
     const target = selectTargetForNode(node);
 
     if (!node.activated) {
+      const nextActivationNode = getNextActivationNode();
+      if (nextActivationNode !== node) {
+        setCalibrationFeedback(
+          `ACTIVATE ${nextActivationNode.label.toUpperCase()} FIRST`,
+          false
+        );
+        return;
+      }
       node.activated = true;
       node.tube.active = true;
-    } else if (node.tube.stabilized &&
-        !node.calibrationComplete &&
-        temperatureStability >= REQUIRED_TEMPERATURE_STABILITY) {
-      if (getNextCalibrationNode() === node) {
+      setCalibrationFeedback(
+        `${node.label.toUpperCase()} ACTIVATED - STABILIZE TUBE`,
+        true
+      );
+      return;
+    }
+
+    if (!node.calibrationComplete) {
+      const nextCalibrationNode = getNextCalibrationNode();
+      if (nextCalibrationNode !== node) {
+        setCalibrationFeedback(
+          `CALIBRATE ${nextCalibrationNode.label.toUpperCase()} FIRST`,
+          false
+        );
+      } else if (!node.tube.stabilized) {
+        setCalibrationFeedback(
+          `STABILIZE ${node.label.toUpperCase()} TUBE FIRST`,
+          false
+        );
+      } else if (!isCalibrationTemperatureValid()) {
+        setCalibrationFeedback(
+          `KILN OUT OF RANGE - WAIT FOR ${getCalibrationTemperatureRangeText()}`,
+          false
+        );
+      } else if (node.calibrating) {
+        setCalibrationFeedback(
+          `${node.label.toUpperCase()} CALIBRATION IN PROGRESS`,
+          true
+        );
+      } else {
         node.calibrating = true;
+        setCalibrationFeedback(
+          `${node.label.toUpperCase()} CALIBRATION STARTED`,
+          true
+        );
       }
-    } else if (node.tube.stabilized &&
-        node.calibrationComplete &&
+      return;
+    }
+
+    if (node.tube.stabilized &&
         !node.measuring &&
         (!node.measured || getNodeMeasurementStatus(node) === "INCORRECT")) {
-      if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) return;
+      if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) {
+        return;
+      }
       node.measured = false;
       node.result = null;
       node.elevationReading = null;
@@ -499,6 +584,7 @@
       );
       node.measuring = true;
       node.measurementProgress = 0;
+      setCalibrationFeedback(`${node.label.toUpperCase()} MEASUREMENT STARTED`, true);
     }
   }
 
@@ -550,7 +636,7 @@
     if (!node.calibrating ||
         node.calibrated ||
         !node.tube.stabilized ||
-        temperatureStability < REQUIRED_TEMPERATURE_STABILITY) {
+        !isCalibrationTemperatureValid()) {
       return;
     }
 
@@ -626,6 +712,40 @@
       circle.radius * circle.radius;
   }
 
+  function crackIntersectsAabb(crack, bounds) {
+    let distanceX = 0;
+    let distanceY = 0;
+    if (crack.orientation === "vertical") {
+      const lineTop = crack.y - 20;
+      const lineBottom = crack.y + 20;
+      distanceY = lineBottom < bounds.top
+        ? bounds.top - lineBottom
+        : lineTop > bounds.bottom
+          ? lineTop - bounds.bottom
+          : 0;
+      distanceX = crack.x < bounds.left
+        ? bounds.left - crack.x
+        : crack.x > bounds.right
+          ? crack.x - bounds.right
+          : 0;
+    } else {
+      const lineLeft = crack.x - 22;
+      const lineRight = crack.x + 22;
+      distanceX = lineRight < bounds.left
+        ? bounds.left - lineRight
+        : lineLeft > bounds.right
+          ? lineLeft - bounds.right
+          : 0;
+      distanceY = crack.y < bounds.top
+        ? bounds.top - crack.y
+        : crack.y > bounds.bottom
+          ? crack.y - bounds.bottom
+          : 0;
+    }
+    return distanceX * distanceX + distanceY * distanceY <=
+      crack.collisionRadius * crack.collisionRadius;
+  }
+
   function getObjectBounds(object) {
     return {
       left: object.x,
@@ -643,16 +763,10 @@
         currentHitbox.top < bounds.bottom;
       if (!overlapsVertically || !aabbIntersects(currentHitbox, bounds)) continue;
 
-      const previousBounds = {
-        left: previousHitbox.left,
-        top: previousHitbox.top,
-        right: previousHitbox.right,
-        bottom: previousHitbox.bottom
-      };
-      if (player.velocityX > 0 && previousBounds.right <= bounds.left) {
+      if (player.velocityX > 0 && previousHitbox.right <= bounds.left) {
         player.x = bounds.left - player.hitbox.offsetX - player.hitbox.width;
         player.velocityX = 0;
-      } else if (player.velocityX < 0 && previousBounds.left >= bounds.right) {
+      } else if (player.velocityX < 0 && previousHitbox.left >= bounds.right) {
         player.x = bounds.right - player.hitbox.offsetX;
         player.velocityX = 0;
       }
@@ -701,12 +815,12 @@
       } else if (previousHitbox.left >= bounds.right) {
         player.x += overlapRight;
         player.velocityX = 0;
-      } else if (previousHitbox.bottom <= bounds.top) {
+      } else if (player.velocityY >= 0 && previousHitbox.bottom <= bounds.top) {
         player.y -= overlapTop;
         player.velocityY = 0;
         player.grounded = true;
         player.landedOn = object.id;
-      } else if (previousHitbox.top >= bounds.bottom) {
+      } else if (player.velocityY < 0 && previousHitbox.top >= bounds.bottom) {
         player.y += overlapBottom;
         player.velocityY = 0;
       } else if (Math.min(overlapLeft, overlapRight) <
@@ -715,7 +829,7 @@
         player.x += pushLeft ? -overlapLeft : overlapRight;
         player.velocityX = 0;
       } else {
-        const pushUp = overlapTop < overlapBottom;
+        const pushUp = player.velocityY >= 0;
         player.y += pushUp ? -overlapTop : overlapBottom;
         player.velocityY = 0;
         if (pushUp) {
@@ -750,11 +864,7 @@
 
     if (!collisionEvent && player.invulnerable === 0) {
       const crack = thermalCracks.find((entry) =>
-        entry.active && circleIntersectsAabb({
-          x: entry.x,
-          y: entry.y,
-          radius: entry.collisionRadius
-        }, playerHitbox)
+        entry.active && crackIntersectsAabb(entry, playerHitbox)
       );
       if (crack) collisionEvent = { type: "thermal-crack", crack };
     }
@@ -933,18 +1043,41 @@
   function update(delta) {
     animationTime += delta;
     thermalWarningTimer = Math.max(0, thermalWarningTimer - delta);
+    calibrationFeedbackTimer = Math.max(0, calibrationFeedbackTimer - delta);
     if (gameStatus !== "playing") return;
     player.recoveryTimer = Math.max(0, player.recoveryTimer - delta);
+    const wasCalibrationTemperatureValid = isCalibrationTemperatureValid();
     updatePhase(delta);
     updateKilnTemperature(delta);
+    const calibrationTemperatureValid = isCalibrationTemperatureValid();
+    if (wasCalibrationTemperatureValid && !calibrationTemperatureValid &&
+        hypsometerNodes.some((node) => node.calibrating)) {
+      setCalibrationFeedback("TEMPERATURE OUT OF RANGE - CALIBRATION PAUSED", false);
+    } else if (!wasCalibrationTemperatureValid && calibrationTemperatureValid &&
+        hypsometerNodes.some((node) =>
+          node.activated && !node.calibrationComplete && node.tube.stabilized
+        )) {
+      setCalibrationFeedback("KILN ENTERED CALIBRATION RANGE", true);
+    }
     updateThermalCracks(delta);
     updateMovingPlatforms(delta);
     updateMovingTargets(delta);
     updateFog(delta);
     updateTargetVisibility(delta);
     hypsometerNodes.forEach((node) => {
+      const tubeWasStabilized = node.tube.stabilized;
       updateHypsometerTube(node.tube, delta);
+      if (!tubeWasStabilized && node.tube.stabilized) {
+        setCalibrationFeedback(
+          `${node.label.toUpperCase()} TUBE STABLE - WAIT FOR ${getCalibrationTemperatureRangeText()}`,
+          true
+        );
+      }
+      const wasCalibrated = node.calibrationComplete;
       updateNodeCalibration(node, delta);
+      if (!wasCalibrated && node.calibrationComplete) {
+        setCalibrationFeedback(`${node.label.toUpperCase()} CALIBRATION SUCCESS`, true);
+      }
       updateNodeMeasurement(node, delta);
     });
     updateFinalMeasurementState();
@@ -984,8 +1117,8 @@
 
     const previousHitbox = getPlayerHitboxAt(player.x, player.previousY);
     player.x += player.velocityX * delta;
-    const leftBoundary = 34;
-    const rightBoundary = WIDTH - 34 - player.width;
+    const leftBoundary = PLAYER_LEFT_BOUNDARY;
+    const rightBoundary = PLAYER_RIGHT_BOUNDARY;
     if (player.x < leftBoundary) {
       player.x = leftBoundary;
       player.velocityX = Math.max(0, player.velocityX);
@@ -1087,6 +1220,10 @@
       affectedNode.measured = false;
       affectedNode.result = null;
       affectedNode.elevationReading = null;
+      setCalibrationFeedback(
+        `${affectedNode.label.toUpperCase()} CALIBRATION RESET BY HEAT`,
+        false
+      );
     }
 
     const nodeLabel = affectedNode ? affectedNode.label.toUpperCase() : "KILN";
@@ -1640,13 +1777,18 @@
       message = `${node.label}  ${node.result}  MEASURED`;
     } else if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) {
       message = `LOW VISIBILITY  ${Math.round(node.indicatorVisibility * 100)}% - WAIT`;
-    } else if (node.activated && !node.tube.stabilized) {
+    } else if (!node.activated) {
+      const nextActivationNode = getNextActivationNode();
+      message = nextActivationNode === node
+        ? `E ACTIVATE ${node.label}  ${hypsometerNodes.indexOf(node) + 1}/3`
+        : `ACTIVATE ${nextActivationNode.label.toUpperCase()} FIRST`;
+    } else if (!node.tube.stabilized) {
       const state = node.tube.boiling ? "BOILING" : "STABILIZING";
       message = `${node.label}  ${state}  ${Math.round(node.tube.stabilizationProgress * 100)}%`;
     } else if (node.measuring) {
       message = `${node.label}  MEASURING ${Math.round(node.measurementProgress * 100)}%  ACC ${Math.round(node.measurementAccuracy * 100)}%`;
     } else if (node.calibrating) {
-      const state = temperatureStability >= REQUIRED_TEMPERATURE_STABILITY
+      const state = isCalibrationTemperatureValid()
         ? "CALIBRATING"
         : "CALIBRATION PAUSED";
       message = `${node.label}  ${state}  ${Math.round(node.calibrationProgress * 100)}%`;
@@ -1654,8 +1796,8 @@
       const nextNode = getNextCalibrationNode();
       if (nextNode && nextNode !== node) {
         message = `${getCalibrationSequenceInstruction(nextNode)} FIRST`;
-      } else if (temperatureStability < REQUIRED_TEMPERATURE_STABILITY) {
-        message = `WAIT FOR KILN STABILITY  ${Math.round(temperatureStability * 100)}%`;
+      } else if (!isCalibrationTemperatureValid()) {
+        message = `WAIT FOR ${getCalibrationTemperatureRangeText()}  ${Math.round(temperatureStability * 100)}%`;
       } else {
         message = `E  CALIBRATE ${node.label}`;
       }
@@ -1815,7 +1957,13 @@
       "VIS OK": "#8fc6c3",
       "VIS LOW": "#ff7551",
       STABLE: "#8fc6c3",
-      SETTLING: "#f3d283"
+      SETTLING: "#f3d283",
+      "IN RANGE": "#8fc6c3",
+      "WAIT TEMP": "#f3d283",
+      CALIBRATED: "#8fc6c3",
+      READY: "#8fc6c3",
+      LOCKED: "#ff7551",
+      ACTIVATE: "#f3d283"
     };
     const indicatorColor = status.startsWith("LOW VIS") || status.startsWith("INCORRECT")
       ? colors["VIS LOW"] || colors.INCORRECT
@@ -1851,7 +1999,11 @@
     ctx.fillText("KILN MEASUREMENT CONSOLE", panel.x + 22, panel.y + 25);
     ctx.fillStyle = "#c9ab91";
     ctx.font = "11px Segoe UI, sans-serif";
-    ctx.fillText("Hypsometer readings, calibration progress and shaft elevation differences", panel.x + 22, panel.y + 45);
+    ctx.fillText(
+      `Activate A -> B -> C; stabilize tubes; calibrate at ${getCalibrationTemperatureRangeText()}`,
+      panel.x + 22,
+      panel.y + 45
+    );
 
     ctx.fillStyle = "#f7e6cb";
     ctx.font = "bold 12px Segoe UI, sans-serif";
@@ -1861,7 +2013,7 @@
       panel.y + 66
     );
     drawMeasurementIndicator(
-      temperatureStability >= REQUIRED_TEMPERATURE_STABILITY ? "STABLE" : "SETTLING",
+      isCalibrationTemperatureValid() ? "IN RANGE" : "WAIT TEMP",
       panel.x + 370,
       panel.y + 66
     );
@@ -1905,7 +2057,7 @@
     ctx.fillText("NODE", panel.x + 22, headerY);
     ctx.fillText("ELEV", panel.x + 95, headerY);
     ctx.fillText("PRESSURE", panel.x + 148, headerY);
-    ctx.fillText("CALIBRATION", panel.x + 221, headerY);
+    ctx.fillText("CAL / TUBE", panel.x + 221, headerY);
     ctx.fillText("VIS", panel.x + 316, headerY);
     ctx.fillText("STATUS", panel.x + 357, headerY);
 
@@ -1919,7 +2071,17 @@
           ? `MEASURING ${Math.round(node.measurementProgress * 100)}%`
           : node.measured
             ? `${getNodeMeasurementStatus(node)} ${Math.round(node.measurementAccuracy * 100)}%`
-            : getNodeMeasurementStatus(node);
+            : !node.activated
+              ? getNextActivationNode() === node ? "ACTIVATE" : "LOCKED"
+              : !node.tube.stabilized
+                ? `TUBE ${Math.round(node.tube.stabilizationProgress * 100)}%`
+                : !node.calibrationComplete && !isCalibrationTemperatureValid()
+                  ? "WAIT TEMP"
+                  : node.calibrating
+                    ? `CAL ${Math.round(node.calibrationProgress * 100)}%`
+                    : node.calibrationComplete
+                      ? "CALIBRATED"
+                      : getNextCalibrationNode() === node ? "READY" : "LOCKED";
       ctx.fillStyle = "#f7e6cb";
       ctx.font = "bold 11px Segoe UI, sans-serif";
       ctx.fillText(node.label, panel.x + 22, rowY);
@@ -1939,9 +2101,18 @@
 
       const progressX = panel.x + 221;
       ctx.fillStyle = "#493632";
-      ctx.fillRect(progressX, rowY - 4, 68, 8);
+      ctx.fillRect(progressX, rowY - 5, 68, 4);
       ctx.fillStyle = node.calibrated ? "#8fc6c3" : "#f3d283";
-      ctx.fillRect(progressX, rowY - 4, 68 * node.calibrationProgress, 8);
+      ctx.fillRect(progressX, rowY - 5, 68 * node.calibrationProgress, 4);
+      ctx.fillStyle = "#493632";
+      ctx.fillRect(progressX, rowY + 1, 68, 4);
+      ctx.fillStyle = node.tube.stabilized ? "#8fc6c3" : "#78c5b7";
+      ctx.fillRect(
+        progressX,
+        rowY + 1,
+        68 * node.tube.stabilizationProgress,
+        4
+      );
       ctx.fillStyle = "#d7bca2";
       ctx.font = "9px Segoe UI, sans-serif";
       ctx.fillText(`${Math.round(node.calibrationProgress * 100)}%`, progressX + 71, rowY);
@@ -2033,6 +2204,32 @@
       WIDTH / 2,
       warning.y + 47
     );
+    ctx.restore();
+  }
+
+  function drawCalibrationFeedback() {
+    if (gameStatus !== "playing" || comparisonVisible || calibrationFeedbackTimer <= 0) return;
+
+    const feedback = { x: 206, y: 165, width: 548, height: 36 };
+    const color = calibrationFeedbackSuccess ? "#8fc6c3" : "#ff7551";
+    ctx.save();
+    ctx.fillStyle = "#1b1217ed";
+    ctx.fillRect(feedback.x, feedback.y, feedback.width, feedback.height);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(feedback.x + 1, feedback.y + 1, feedback.width - 2, feedback.height - 2);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = color;
+    ctx.font = "bold 9px Segoe UI, sans-serif";
+    ctx.fillText(
+      calibrationFeedbackSuccess ? "CHALLENGE SUCCESS" : "CHALLENGE STEP FAILED",
+      WIDTH / 2,
+      feedback.y + 11
+    );
+    ctx.fillStyle = "#f7e6cb";
+    ctx.font = "bold 11px Segoe UI, sans-serif";
+    ctx.fillText(calibrationFeedbackMessage, WIDTH / 2, feedback.y + 25);
     ctx.restore();
   }
 
@@ -2243,6 +2440,9 @@
       ? "#8fc6c3"
       : "#f3d283";
     ctx.fillRect(337, 84, 111 * temperatureStability, 5);
+    ctx.fillStyle = isCalibrationTemperatureValid() ? "#8fc6c3" : "#f3d283";
+    ctx.font = "8px Segoe UI, sans-serif";
+    ctx.fillText(`RANGE ${getCalibrationTemperatureRangeText()}`, 278, 92);
 
     ctx.fillStyle = "#f7e6cb";
     ctx.font = "bold 13px Segoe UI, sans-serif";
@@ -2327,6 +2527,7 @@
     drawMeasurementConsole();
     drawThermalWarning();
     drawTargetVisibilityWarning();
+    drawCalibrationFeedback();
     drawFinalMeasurementPrompt();
   }
 
