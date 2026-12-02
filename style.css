@@ -10,10 +10,12 @@ body {
 }
 
 body {
-  display: grid;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   min-height: 100vh;
-  place-items: center;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: 18px;
   background:
     radial-gradient(ellipse at 50% 25%, #38232a 0, #21161e 45%, #120e15 100%);
@@ -23,6 +25,7 @@ body {
 
 .game-shell {
   width: min(100%, 960px);
+  margin-block: auto;
 }
 
 .page-heading {

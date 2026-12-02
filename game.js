@@ -97,6 +97,7 @@
       id: "lower-crack", platformId: "lower-ledge", nodeId: "node-a", orientation: "horizontal",
       x: 130, y: 464, minX: 118, maxX: 274, minY: 454, maxY: 475,
       speedX: 62, speedY: 16, directionX: 1, directionY: -1,
+      initialX: 130, initialY: 464, initialDirectionX: 1, initialDirectionY: -1,
       active: false, activePhase: "FIRING", activeFrom: 0, activeUntil: 2.1,
       collisionRadius: 17
     },
@@ -104,6 +105,7 @@
       id: "middle-crack", platformId: "middle-ledge", nodeId: "node-b", orientation: "vertical",
       x: 475, y: 375, minX: 394, maxX: 548, minY: 363, maxY: 386,
       speedX: 28, speedY: 42, directionX: -1, directionY: 1,
+      initialX: 475, initialY: 375, initialDirectionX: -1, initialDirectionY: 1,
       active: false, activePhase: "FIRING", activeFrom: 0.9, activeUntil: 3.1,
       collisionRadius: 16
     },
@@ -111,6 +113,7 @@
       id: "upper-crack", platformId: "upper-ledge", nodeId: "node-c", orientation: "horizontal",
       x: 688, y: 290, minX: 650, maxX: 808, minY: 278, maxY: 300,
       speedX: 54, speedY: 20, directionX: 1, directionY: -1,
+      initialX: 688, initialY: 290, initialDirectionX: 1, initialDirectionY: -1,
       active: false, activePhase: "FIRING", activeFrom: 1.8, activeUntil: 4,
       collisionRadius: 17
     }
@@ -507,6 +510,7 @@
   }
 
   function restart() {
+    keys.clear();
     player.x = 65;
     player.y = FLOOR_Y - player.height;
     player.previousY = player.y;
@@ -557,6 +561,13 @@
       node.tube.stabilizationProgress = 0;
       node.tube.stabilizationTimer = 0;
       node.tube.liquidLevel = 0.12;
+    });
+    thermalCracks.forEach((crack) => {
+      crack.x = crack.initialX;
+      crack.y = crack.initialY;
+      crack.directionX = crack.initialDirectionX;
+      crack.directionY = crack.initialDirectionY;
+      crack.active = false;
     });
     movingTargets.forEach((target, index) => {
       const node = hypsometerNodes[index];
