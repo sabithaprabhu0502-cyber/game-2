@@ -23,6 +23,13 @@
   const FOG_VISIBILITY_RAMP_START =
     (1 - REQUIRED_TARGET_VISIBILITY) / 0.52;
   const FINAL_ELEVATION_PAIRS = [[0, 1], [1, 2], [0, 2]];
+  const SCORE_REWARDS = {
+    accurateMeasurement: 200,
+    differenceAnswer: 50,
+    nodeSynchronization: 300,
+    hazardFreeCompletion: 400,
+    calibrationBeforeFog: 350
+  };
   const SOUND_EFFECTS = {
     step: [{ frequency: 105, endFrequency: 75, duration: 0.06, volume: 0.018, type: "triangle" }],
     jump: [{ frequency: 230, endFrequency: 390, duration: 0.14, volume: 0.028, type: "sine" }],
@@ -139,7 +146,8 @@
       maxCalibrationAttempts: 3, calibrationAttempts: 3,
       activated: false, calibrated: false, calibrationComplete: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
-      measurementAccuracy: null, measurementSelectedPosition: null,
+      measurementAccuracy: null, measurementPointsAwarded: false,
+      measurementSelectedPosition: null,
       measurementTargetPosition: null, measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 82, heatRate: 18,
@@ -157,7 +165,8 @@
       maxCalibrationAttempts: 3, calibrationAttempts: 3,
       activated: false, calibrated: false, calibrationComplete: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
-      measurementAccuracy: null, measurementSelectedPosition: null,
+      measurementAccuracy: null, measurementPointsAwarded: false,
+      measurementSelectedPosition: null,
       measurementTargetPosition: null, measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 96, heatRate: 19,
@@ -175,7 +184,8 @@
       maxCalibrationAttempts: 3, calibrationAttempts: 3,
       activated: false, calibrated: false, calibrationComplete: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
-      measurementAccuracy: null, measurementSelectedPosition: null,
+      measurementAccuracy: null, measurementPointsAwarded: false,
+      measurementSelectedPosition: null,
       measurementTargetPosition: null, measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 108, heatRate: 20,
@@ -347,6 +357,13 @@
   let calibrationFeedbackTimer = 0;
   let fogChallengeFailed = false;
   let lives = 3;
+  let totalScore = 0;
+  let hazardHits = 0;
+  let synchronizationBonusAwarded = false;
+  let fogCalibrationBonusAwarded = false;
+  let hazardAvoidanceBonusAwarded = false;
+  let scoreFeedbackMessage = "";
+  let scoreFeedbackTimer = 0;
   let lastFrame = 0;
   let animationTime = 0;
   let audioContext = null;
@@ -482,6 +499,13 @@
     }
   }
 
+  function awardScore(points, reason) {
+    if (points <= 0) return;
+    totalScore += points;
+    scoreFeedbackMessage = `+${points} ${reason}`;
+    scoreFeedbackTimer = 2.2;
+  }
+
   function restart() {
     player.x = 65;
     player.y = FLOOR_Y - player.height;
@@ -501,6 +525,13 @@
     footstepTimer = 0;
     thermalFlashTimer = 0;
     visualParticles.length = 0;
+    totalScore = 0;
+    hazardHits = 0;
+    synchronizationBonusAwarded = false;
+    fogCalibrationBonusAwarded = false;
+    hazardAvoidanceBonusAwarded = false;
+    scoreFeedbackMessage = "";
+    scoreFeedbackTimer = 0;
     hypsometerNodes.forEach((node) => {
       node.indicatorVisibility = 1;
       node.activated = false;
@@ -512,6 +543,7 @@
       node.measuring = false;
       node.measurementProgress = 0;
       node.measurementAccuracy = null;
+      node.measurementPointsAwarded = false;
       node.measurementSelectedPosition = null;
       node.measurementTargetPosition = null;
       node.measured = false;
@@ -1335,6 +1367,7 @@
     thermalFlashTimer = Math.max(0, thermalFlashTimer - delta);
     thermalWarningTimer = Math.max(0, thermalWarningTimer - delta);
     calibrationFeedbackTimer = Math.max(0, calibrationFeedbackTimer - delta);
+    scoreFeedbackTimer = Math.max(0, scoreFeedbackTimer - delta);
     if (finalPuzzleActive) return;
     if (gameStatus !== "playing") return;
     player.recoveryTimer = Math.max(0, player.recoveryTimer - delta);
@@ -1381,6 +1414,13 @@
       if (!wasMeasured && node.measured) {
         const measurementCorrect = getNodeMeasurementStatus(node) === "CORRECT";
         playSound(measurementCorrect ? "measure" : "error");
+        if (measurementCorrect && !node.measurementPointsAwarded) {
+          awardScore(
+            Math.round(node.measurementAccuracy * SCORE_REWARDS.accurateMeasurement),
+            `${node.label.toUpperCase()} ACCURACY`
+          );
+          node.measurementPointsAwarded = true;
+        }
         spawnParticles(
           node.x + node.width / 2,
           node.y + node.height / 2,
@@ -1517,6 +1557,10 @@
     if (allSealsCollected &&
         finalMeasurementComplete &&
         overlapsRect(getPlayerHitbox(), exit)) {
+      if (hazardHits === 0 && !hazardAvoidanceBonusAwarded) {
+        awardScore(SCORE_REWARDS.hazardFreeCompletion, "HAZARD-FREE RUN");
+        hazardAvoidanceBonusAwarded = true;
+      }
       gameStatus = "won";
     }
   }
@@ -1567,6 +1611,7 @@
   }
 
   function loseLife() {
+    hazardHits += 1;
     lives -= 1;
     if (lives <= 0) {
       gameStatus = "lost";
@@ -2346,6 +2391,7 @@
 
     playSound("measure");
     spawnParticles(exit.x + exit.width / 2, exit.y + exit.height / 2, 8, "#8fc6c3", 48);
+    awardScore(SCORE_REWARDS.differenceAnswer, "CORRECT DIFFERENCE");
     finalPuzzleProgress += 1;
     finalPuzzleSelectedOption = 0;
     finalPuzzleFeedbackSuccess = true;
@@ -2363,6 +2409,18 @@
 
   function updateFinalMeasurementState() {
     const allCalibrated = hypsometerNodes.every((node) => node.calibrationComplete);
+    if (allCalibrated && !synchronizationBonusAwarded) {
+      awardScore(SCORE_REWARDS.nodeSynchronization, "NODES SYNCHRONIZED");
+      synchronizationBonusAwarded = true;
+    }
+    if (allCalibrated &&
+        !fogCalibrationBonusAwarded &&
+        hypsometerNodes.every(
+          (node) => node.indicatorVisibility >= REQUIRED_TARGET_VISIBILITY
+        )) {
+      awardScore(SCORE_REWARDS.calibrationBeforeFog, "CALIBRATED BEFORE FOG");
+      fogCalibrationBonusAwarded = true;
+    }
     const allReadingsCaptured = hypsometerNodes.every((node) =>
       node.measured && node.elevationReading !== null
     );
@@ -3072,6 +3130,9 @@
 
     ctx.textAlign = "right";
     ctx.fillStyle = "#d7bca2";
+    ctx.font = "bold 11px Segoe UI, sans-serif";
+    ctx.fillText(`SCORE ${totalScore.toLocaleString()}`, 893, 59);
+    ctx.fillStyle = "#d7bca2";
     ctx.font = "12px Segoe UI, sans-serif";
     const exitStatus = finalMeasurementComplete
       ? seals.every((seal) => seal.collected) ? "EXIT OPEN" : "FINAL DONE"
@@ -3080,6 +3141,28 @@
         : "FINAL LOCKED";
     ctx.fillText(exitStatus, 893, 78);
     ctx.textAlign = "left";
+  }
+
+  function drawScoreFeedback() {
+    if (scoreFeedbackTimer <= 0 || !scoreFeedbackMessage) return;
+
+    const progress = 1 - scoreFeedbackTimer / 2.2;
+    const alpha = Math.min(1, scoreFeedbackTimer / 0.35);
+    const y = Math.max(112, player.y - 20 - progress * 12);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = "bold 10px Segoe UI, sans-serif";
+    const width = ctx.measureText(scoreFeedbackMessage).width + 18;
+    const x = Math.max(34, Math.min(WIDTH - 34 - width, player.x + player.width / 2 - width / 2));
+    ctx.fillStyle = "#1b1217eF";
+    ctx.fillRect(x, y, width, 22);
+    ctx.strokeStyle = "#f3d283";
+    ctx.strokeRect(x + 0.5, y + 0.5, width - 1, 21);
+    ctx.fillStyle = "#ffe5bf";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(scoreFeedbackMessage, x + width / 2, y + 11);
+    ctx.restore();
   }
 
   function drawHeart(x, y, filled) {
@@ -3098,31 +3181,113 @@
     ctx.restore();
   }
 
+  function drawCompletionMetric(x, label, value, color) {
+    ctx.fillStyle = "#251b20";
+    ctx.fillRect(x, 258, 183, 102);
+    ctx.strokeStyle = "#8b6653";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, 258.5, 182, 101);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#c9ab91";
+    ctx.font = "bold 9px Segoe UI, sans-serif";
+    ctx.fillText(label, x + 91.5, 282);
+    ctx.fillStyle = color;
+    ctx.font = "bold 16px Segoe UI, sans-serif";
+    ctx.fillText(value, x + 91.5, 321);
+  }
+
   function drawOverlay() {
     if (gameStatus === "playing") return;
+    if (gameStatus === "won") {
+      const completedNodes = hypsometerNodes.filter(
+        (node) => getNodeMeasurementStatus(node) === "CORRECT"
+      ).length;
+      const measuredNodes = hypsometerNodes.filter(
+        (node) => node.measurementAccuracy !== null
+      );
+      const averageAccuracy = measuredNodes.length
+        ? measuredNodes.reduce((total, node) => total + node.measurementAccuracy, 0) /
+          measuredNodes.length
+        : 0;
+
+      ctx.fillStyle = "#120d12f2";
+      ctx.fillRect(28, 30, 904, 582);
+      ctx.strokeStyle = "#f3d283";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(29, 31, 902, 580);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#ffe5a7";
+      ctx.font = "bold 36px Georgia, serif";
+      ctx.fillText("LEVEL 3 COMPLETE", WIDTH / 2, 91);
+      ctx.fillStyle = "#f7e6cb";
+      ctx.font = "15px Segoe UI, sans-serif";
+      ctx.fillText("The kiln is synchronized and all seals are home.", WIDTH / 2, 124);
+      ctx.fillStyle = "#c9ab91";
+      ctx.font = "bold 10px Segoe UI, sans-serif";
+      ctx.fillText("TOTAL SCORE", WIDTH / 2, 172);
+      ctx.fillStyle = "#fff1d5";
+      ctx.font = "bold 34px Segoe UI, sans-serif";
+      ctx.fillText(totalScore.toLocaleString(), WIDTH / 2, 215);
+
+      drawCompletionMetric(
+        96,
+        "COMPLETED NODES",
+        `${completedNodes} / ${hypsometerNodes.length}`,
+        "#8fc6c3"
+      );
+      drawCompletionMetric(
+        291,
+        "MEAN ACCURACY",
+        `${Math.round(averageAccuracy * 100)}%`,
+        "#8fc6c3"
+      );
+      drawCompletionMetric(
+        486,
+        "HAZARD AVOIDANCE",
+        hazardHits === 0 ? "CLEAN +400" : `${hazardHits} HITS`,
+        hazardHits === 0 ? "#8fc6c3" : "#ff9a76"
+      );
+      drawCompletionMetric(
+        681,
+        "CALIBRATION / FOG",
+        fogCalibrationBonusAwarded ? "EARLY +350" : "BONUS MISSED",
+        fogCalibrationBonusAwarded ? "#8fc6c3" : "#ff9a76"
+      );
+
+      ctx.fillStyle = "#f3d283";
+      ctx.font = "bold 12px Segoe UI, sans-serif";
+      ctx.fillText(
+        `NODE SYNCHRONIZATION: ${synchronizationBonusAwarded ? "BONUS AWARDED (+300)" : "INCOMPLETE"}`,
+        WIDTH / 2,
+        401
+      );
+      ctx.fillStyle = "#8fc6c3";
+      ctx.font = "bold 15px Segoe UI, sans-serif";
+      ctx.fillText("LEVEL COMPLETION STATUS: COMPLETE", WIDTH / 2, 461);
+      ctx.fillStyle = "#d7bca2";
+      ctx.font = "13px Segoe UI, sans-serif";
+      ctx.fillText("Press R or jump to play again", WIDTH / 2, 535);
+      ctx.textAlign = "left";
+      return;
+    }
+
     const fogFailed = gameStatus === "lost" && fogChallengeFailed;
     ctx.fillStyle = "#120d12bd";
     ctx.fillRect(28, 30, 904, 582);
     ctx.textAlign = "center";
-    ctx.fillStyle = gameStatus === "won" ? "#ffe5a7" : "#ffb08e";
+    ctx.fillStyle = "#ffb08e";
     ctx.font = "bold 38px Georgia, serif";
     ctx.fillText(
-      gameStatus === "won"
-        ? "A PERFECT FIRING"
-        : fogFailed
-          ? "THE FOG HID THE TARGETS"
-          : "THE KILN WENT COLD",
+      fogFailed ? "THE FOG HID THE TARGETS" : "THE KILN WENT COLD",
       WIDTH / 2,
       270
     );
     ctx.fillStyle = "#f7e6cb";
     ctx.font = "17px Segoe UI, sans-serif";
     ctx.fillText(
-      gameStatus === "won"
-        ? "All three seals are home. Beautiful work."
-        : fogFailed
-          ? "Elevation readings were incomplete when the targets disappeared."
-          : "Your little pot needs another try.",
+      fogFailed
+        ? "Elevation readings were incomplete when the targets disappeared."
+        : "Your little pot needs another try.",
       WIDTH / 2,
       310
     );
@@ -3151,13 +3316,14 @@
     drawHypsometerPrompt();
     drawCalibrationResetPrompt();
     drawHud();
-    drawOverlay();
     drawMeasurementConsole();
     drawThermalWarning();
     drawTargetVisibilityWarning();
     drawCalibrationFeedback();
+    drawScoreFeedback();
     drawFinalMeasurementPrompt();
     drawFinalElevationPuzzle();
+    drawOverlay();
   }
 
   function frame(timestamp) {
