@@ -146,6 +146,23 @@
       }
     }
   ];
+  const fog = {
+    density: 0.62,
+    direction: 1,
+    speed: 9,
+    visibility: 0.12,
+    particles: Array.from({ length: 24 }, (_, index) => {
+      const node = hypsometerNodes[index % hypsometerNodes.length];
+      return {
+        x: (index * 163 + 37) % WIDTH,
+        y: node.y + node.height / 2 + ((index % 5) - 2) * 23,
+        radius: 42 + (index % 4) * 13,
+        opacity: 0.16 + (index % 3) * 0.025,
+        speedFactor: 0.65 + (index % 4) * 0.14,
+        phase: index * 1.7
+      };
+    })
+  };
   const seals = [
     { x: 190, y: 446, collected: false },
     { x: 472, y: 359, collected: false },
@@ -476,6 +493,20 @@
     });
   }
 
+  function updateFog(delta) {
+    fog.visibility = Math.min(0.78, fog.visibility + delta * 0.025);
+    fog.particles.forEach((particle) => {
+      particle.x += fog.direction * fog.speed * particle.speedFactor * delta;
+      particle.y += Math.sin(animationTime * 0.35 + particle.phase) * 1.2 * delta;
+
+      if (fog.direction > 0 && particle.x - particle.radius > WIDTH) {
+        particle.x = -particle.radius;
+      } else if (fog.direction < 0 && particle.x + particle.radius < 0) {
+        particle.x = WIDTH + particle.radius;
+      }
+    });
+  }
+
   function update(delta) {
     animationTime += delta;
     thermalWarningTimer = Math.max(0, thermalWarningTimer - delta);
@@ -484,6 +515,7 @@
     updatePhase(delta);
     updateKilnTemperature(delta);
     updateThermalCracks(delta);
+    updateFog(delta);
     hypsometerNodes.forEach((node) => {
       updateHypsometerTube(node.tube, delta);
       updateNodeCalibration(node, delta);
@@ -889,6 +921,36 @@
         ctx.fill();
       }
       ctx.restore();
+    });
+  }
+
+  function drawFog() {
+    fog.particles.forEach((particle) => {
+      const alpha = fog.density * fog.visibility * particle.opacity;
+      const gradient = ctx.createRadialGradient(
+        particle.x,
+        particle.y,
+        particle.radius * 0.08,
+        particle.x,
+        particle.y,
+        particle.radius
+      );
+      gradient.addColorStop(0, `rgba(218, 222, 211, ${alpha})`);
+      gradient.addColorStop(0.58, `rgba(198, 207, 198, ${alpha * 0.55})`);
+      gradient.addColorStop(1, "rgba(198, 207, 198, 0)");
+
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.ellipse(
+        particle.x,
+        particle.y,
+        particle.radius * 1.55,
+        particle.radius * 0.62,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
     });
   }
 
@@ -1568,6 +1630,7 @@
     drawThermalCracks();
     drawPotteryObjects();
     drawHypsometerNodes();
+    drawFog();
     drawExit();
     seals.forEach(drawSeal);
     drawPlayer();
