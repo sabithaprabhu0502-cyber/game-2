@@ -97,8 +97,14 @@
   const measurementStations = [
     { id: "temperature", x: 47, y: 170, width: 42, height: 80, label: "TEMP", reading: "980C", value: 0.78, color: "#f39b5d" },
     { id: "draft", x: 871, y: 270, width: 42, height: 80, label: "DRAFT", reading: "0.8", value: 0.45, color: "#8fc6c3" },
-    { id: "cycle", x: 47, y: 395, width: 42, height: 80, label: "CYCLE", reading: "12m", value: 0.62, color: "#f3d283" }
+    { id: "calibration-reset", x: 47, y: 395, width: 42, height: 80, label: "RESET", reading: "E", value: 0.62, color: "#f3d283", interactionRadius: 64 }
   ];
+  const calibrationResetStation = measurementStations.find(
+    (station) => station.id === "calibration-reset"
+  );
+  if (!calibrationResetStation) {
+    throw new Error("Calibration reset station is missing");
+  }
   const potteryObjects = [
     { id: "blue-urn", x: 145, y: 477, width: 22, height: 30, neck: 10, color: "#71989a", pattern: "bands" },
     { id: "glaze-vase", x: 531, y: 390, width: 25, height: 34, neck: 11, color: "#d68a5f", pattern: "waves" },
@@ -111,6 +117,7 @@
       width: 32, height: 34, interactionRadius: 58,
       elevation: 2.4, elevationReading: null,
       indicatorVisibility: 1,
+      maxCalibrationAttempts: 3, calibrationAttempts: 3,
       activated: false, calibrated: false, calibrationComplete: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
       measurementAccuracy: null, measurementSelectedPosition: null,
@@ -128,6 +135,7 @@
       width: 32, height: 34, interactionRadius: 58,
       elevation: 5.1, elevationReading: null,
       indicatorVisibility: 1,
+      maxCalibrationAttempts: 3, calibrationAttempts: 3,
       activated: false, calibrated: false, calibrationComplete: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
       measurementAccuracy: null, measurementSelectedPosition: null,
@@ -145,6 +153,7 @@
       width: 32, height: 34, interactionRadius: 58,
       elevation: 7.8, elevationReading: null,
       indicatorVisibility: 1,
+      maxCalibrationAttempts: 3, calibrationAttempts: 3,
       activated: false, calibrated: false, calibrationComplete: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
       measurementAccuracy: null, measurementSelectedPosition: null,
@@ -338,6 +347,7 @@
       node.calibrationComplete = false;
       node.calibrating = false;
       node.calibrationProgress = 0;
+      node.calibrationAttempts = node.maxCalibrationAttempts;
       node.measuring = false;
       node.measurementProgress = 0;
       node.measurementAccuracy = null;
@@ -424,6 +434,45 @@
     return Math.hypot(playerX - stationX, playerY - stationY) <= 64;
   }
 
+  function isNearCalibrationResetStation() {
+    const playerX = player.x + player.width / 2;
+    const playerY = player.y + player.height / 2;
+    const stationX = calibrationResetStation.x + calibrationResetStation.width / 2;
+    const stationY = calibrationResetStation.y + calibrationResetStation.height / 2;
+    return Math.hypot(playerX - stationX, playerY - stationY) <=
+      calibrationResetStation.interactionRadius;
+  }
+
+  function resetCalibrationAttempts() {
+    let restoredAttempts = false;
+    hypsometerNodes.forEach((node) => {
+      if (node.calibrationAttempts < node.maxCalibrationAttempts) {
+        node.calibrationAttempts = node.maxCalibrationAttempts;
+        restoredAttempts = true;
+      }
+    });
+
+    setCalibrationFeedback(
+      restoredAttempts
+        ? "CALIBRATION ATTEMPTS RESTORED"
+        : "ALL CALIBRATION ATTEMPTS ARE AVAILABLE",
+      true
+    );
+  }
+
+  function failCalibrationAttempt(node, reason) {
+    if (node.calibrationAttempts <= 0) return;
+    node.calibrationAttempts -= 1;
+    node.calibrating = false;
+    node.calibrationProgress = 0;
+    setCalibrationFeedback(
+      node.calibrationAttempts > 0
+        ? `${node.label.toUpperCase()} FAILED: ${reason} - ${node.calibrationAttempts} LEFT`
+        : `${node.label.toUpperCase()} LOCKED - USE RESET STATION`,
+      false
+    );
+  }
+
   function getMovingTargetForNode(node) {
     return movingTargets.find((target) => target.nodeId === node.id);
   }
@@ -459,6 +508,14 @@
     calibrationFeedbackMessage = message;
     calibrationFeedbackSuccess = success;
     calibrationFeedbackTimer = 2.4;
+  }
+
+  function getCalibrationAttemptSummary() {
+    return hypsometerNodes
+      .map((node) =>
+        `${node.letter}:${node.calibrationAttempts}/${node.maxCalibrationAttempts}`
+      )
+      .join(" ");
   }
 
   function getCalibrationSequenceInstruction(node) {
@@ -511,6 +568,10 @@
       finalMeasurementComplete = true;
       return;
     }
+    if (isNearCalibrationResetStation()) {
+      resetCalibrationAttempts();
+      return;
+    }
 
     const node = getNearbyHypsometerNode();
     if (!node) return;
@@ -537,19 +598,28 @@
     if (!node.calibrationComplete) {
       const nextCalibrationNode = getNextCalibrationNode();
       if (nextCalibrationNode !== node) {
+        if (node.calibrationAttempts <= 0) {
+          setCalibrationFeedback(
+            `${node.label.toUpperCase()} LOCKED - USE RESET STATION`,
+            false
+          );
+        } else {
+          failCalibrationAttempt(
+            node,
+            `CALIBRATE ${nextCalibrationNode.label.toUpperCase()} FIRST`
+          );
+        }
+      } else if (node.calibrationAttempts <= 0) {
         setCalibrationFeedback(
-          `CALIBRATE ${nextCalibrationNode.label.toUpperCase()} FIRST`,
+          `${node.label.toUpperCase()} LOCKED - USE RESET STATION`,
           false
         );
       } else if (!node.tube.stabilized) {
-        setCalibrationFeedback(
-          `STABILIZE ${node.label.toUpperCase()} TUBE FIRST`,
-          false
-        );
+        failCalibrationAttempt(node, "TUBE NOT STABLE");
       } else if (!isCalibrationTemperatureValid()) {
-        setCalibrationFeedback(
-          `KILN OUT OF RANGE - WAIT FOR ${getCalibrationTemperatureRangeText()}`,
-          false
+        failCalibrationAttempt(
+          node,
+          `TEMP OUT OF RANGE (${getCalibrationTemperatureRangeText()})`
         );
       } else if (node.calibrating) {
         setCalibrationFeedback(
@@ -635,6 +705,7 @@
   function updateNodeCalibration(node, delta) {
     if (!node.calibrating ||
         node.calibrated ||
+        node.calibrationAttempts <= 0 ||
         !node.tube.stabilized ||
         !isCalibrationTemperatureValid()) {
       return;
@@ -1775,13 +1846,16 @@
     let message;
     if (node.measured && getNodeMeasurementStatus(node) === "CORRECT") {
       message = `${node.label}  ${node.result}  MEASURED`;
-    } else if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) {
-      message = `LOW VISIBILITY  ${Math.round(node.indicatorVisibility * 100)}% - WAIT`;
     } else if (!node.activated) {
       const nextActivationNode = getNextActivationNode();
       message = nextActivationNode === node
         ? `E ACTIVATE ${node.label}  ${hypsometerNodes.indexOf(node) + 1}/3`
         : `ACTIVATE ${nextActivationNode.label.toUpperCase()} FIRST`;
+    } else if (!node.calibrationComplete &&
+        getNextCalibrationNode() !== node) {
+      message = `CALIBRATE ${getNextCalibrationNode().label.toUpperCase()} FIRST`;
+    } else if (!node.calibrationComplete && node.calibrationAttempts <= 0) {
+      message = "NO TRIES LEFT - USE RESET STATION";
     } else if (!node.tube.stabilized) {
       const state = node.tube.boiling ? "BOILING" : "STABILIZING";
       message = `${node.label}  ${state}  ${Math.round(node.tube.stabilizationProgress * 100)}%`;
@@ -1796,11 +1870,15 @@
       const nextNode = getNextCalibrationNode();
       if (nextNode && nextNode !== node) {
         message = `${getCalibrationSequenceInstruction(nextNode)} FIRST`;
+      } else if (node.calibrationAttempts <= 0) {
+        message = "NO TRIES LEFT - USE RESET STATION";
       } else if (!isCalibrationTemperatureValid()) {
         message = `WAIT FOR ${getCalibrationTemperatureRangeText()}  ${Math.round(temperatureStability * 100)}%`;
       } else {
-        message = `E  CALIBRATE ${node.label}`;
+        message = `E  CALIBRATE ${node.label}  ${node.calibrationAttempts} LEFT`;
       }
+    } else if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) {
+      message = `LOW VISIBILITY  ${Math.round(node.indicatorVisibility * 100)}% - WAIT`;
     } else if (node.calibrationComplete) {
       message = node.measured
         ? `E  RETAKE ${node.label}  ACC ${Math.round(node.measurementAccuracy * 100)}%`
@@ -1822,10 +1900,14 @@
     ctx.fillRect(x, y, boxWidth, 24);
     const lowVisibility = node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY &&
       !node.measured;
+    const calibrationLocked = node.calibrationAttempts <= 0 &&
+      !node.calibrationComplete;
     ctx.strokeStyle = node.measured
       ? "#8fc6c3"
       : lowVisibility
         ? "#ff7551"
+        : calibrationLocked
+          ? "#ff7551"
         : "#f3d283";
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, boxWidth - 1, 23);
@@ -1833,7 +1915,33 @@
       ? "#8fc6c3"
       : lowVisibility
         ? "#ff9a76"
+        : calibrationLocked
+          ? "#ff9a76"
         : "#f7e6cb";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(message, x + boxWidth / 2, y + 12);
+    ctx.restore();
+  }
+
+  function drawCalibrationResetPrompt() {
+    if (!isNearCalibrationResetStation()) return;
+
+    const message = `E  RESET CALIBRATION ATTEMPTS  ${getCalibrationAttemptSummary()}`;
+    ctx.save();
+    ctx.font = "bold 10px Segoe UI, sans-serif";
+    const boxWidth = ctx.measureText(message).width + 18;
+    const x = Math.max(
+      34,
+      Math.min(WIDTH - 34 - boxWidth, calibrationResetStation.x + calibrationResetStation.width + 8)
+    );
+    const y = calibrationResetStation.y + calibrationResetStation.height / 2 - 12;
+    ctx.fillStyle = "#1b1217ef";
+    ctx.fillRect(x, y, boxWidth, 24);
+    ctx.strokeStyle = "#f3d283";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, boxWidth - 1, 23);
+    ctx.fillStyle = "#ffe5bf";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(message, x + boxWidth / 2, y + 12);
@@ -1948,6 +2056,32 @@
     return "READINGS MUST MATCH BEFORE FINAL MEASUREMENT";
   }
 
+  function getNodeChallengeStatus(node) {
+    if (!node.activated) {
+      return getNextActivationNode() === node ? "ACTIVATE" : "LOCKED";
+    }
+    if (!node.calibrationComplete && node.calibrationAttempts <= 0) return "NO TRIES";
+    if (node.measuring) return `MEASURING ${Math.round(node.measurementProgress * 100)}%`;
+    if (node.measured) {
+      return `${getNodeMeasurementStatus(node)} ${Math.round(node.measurementAccuracy * 100)}%`;
+    }
+    if (!node.tube.stabilized) {
+      return `TUBE ${Math.round(node.tube.stabilizationProgress * 100)}%`;
+    }
+    if (node.calibrating) {
+      return isCalibrationTemperatureValid()
+        ? `CAL ${Math.round(node.calibrationProgress * 100)}%`
+        : "CAL PAUSED";
+    }
+    if (!node.calibrationComplete && !isCalibrationTemperatureValid()) return "WAIT TEMP";
+    if (node.calibrationComplete &&
+        node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) {
+      return `LOW VIS ${Math.round(node.indicatorVisibility * 100)}%`;
+    }
+    if (node.calibrationComplete) return "CALIBRATED";
+    return getNextCalibrationNode() === node ? "READY" : "LOCKED";
+  }
+
   function drawMeasurementIndicator(status, x, y) {
     const colors = {
       CORRECT: "#8fc6c3",
@@ -1960,6 +2094,7 @@
       SETTLING: "#f3d283",
       "IN RANGE": "#8fc6c3",
       "WAIT TEMP": "#f3d283",
+      "NO TRIES": "#ff7551",
       CALIBRATED: "#8fc6c3",
       READY: "#8fc6c3",
       LOCKED: "#ff7551",
@@ -1998,9 +2133,9 @@
     ctx.font = "bold 19px Georgia, serif";
     ctx.fillText("KILN MEASUREMENT CONSOLE", panel.x + 22, panel.y + 25);
     ctx.fillStyle = "#c9ab91";
-    ctx.font = "11px Segoe UI, sans-serif";
+    ctx.font = "10px Segoe UI, sans-serif";
     ctx.fillText(
-      `Activate A -> B -> C; stabilize tubes; calibrate at ${getCalibrationTemperatureRangeText()}`,
+      `A -> B -> C; stabilize tubes; ${getCalibrationTemperatureRangeText()}; wrong calibration costs 1 try; RESET restores`,
       panel.x + 22,
       panel.y + 45
     );
@@ -2065,23 +2200,7 @@
       const rowY = panel.y + 128 + index * 24;
       const lowVisibility = node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY &&
         !node.measured;
-      const status = lowVisibility
-        ? `LOW VIS ${Math.round(node.indicatorVisibility * 100)}%`
-        : node.measuring
-          ? `MEASURING ${Math.round(node.measurementProgress * 100)}%`
-          : node.measured
-            ? `${getNodeMeasurementStatus(node)} ${Math.round(node.measurementAccuracy * 100)}%`
-            : !node.activated
-              ? getNextActivationNode() === node ? "ACTIVATE" : "LOCKED"
-              : !node.tube.stabilized
-                ? `TUBE ${Math.round(node.tube.stabilizationProgress * 100)}%`
-                : !node.calibrationComplete && !isCalibrationTemperatureValid()
-                  ? "WAIT TEMP"
-                  : node.calibrating
-                    ? `CAL ${Math.round(node.calibrationProgress * 100)}%`
-                    : node.calibrationComplete
-                      ? "CALIBRATED"
-                      : getNextCalibrationNode() === node ? "READY" : "LOCKED";
+      const status = getNodeChallengeStatus(node);
       ctx.fillStyle = "#f7e6cb";
       ctx.font = "bold 11px Segoe UI, sans-serif";
       ctx.fillText(node.label, panel.x + 22, rowY);
@@ -2102,7 +2221,11 @@
       const progressX = panel.x + 221;
       ctx.fillStyle = "#493632";
       ctx.fillRect(progressX, rowY - 5, 68, 4);
-      ctx.fillStyle = node.calibrated ? "#8fc6c3" : "#f3d283";
+      ctx.fillStyle = node.calibrated
+        ? "#8fc6c3"
+        : node.calibrationAttempts <= 0
+          ? "#ff7551"
+          : "#f3d283";
       ctx.fillRect(progressX, rowY - 5, 68 * node.calibrationProgress, 4);
       ctx.fillStyle = "#493632";
       ctx.fillRect(progressX, rowY + 1, 68, 4);
@@ -2443,6 +2566,10 @@
     ctx.fillStyle = isCalibrationTemperatureValid() ? "#8fc6c3" : "#f3d283";
     ctx.font = "8px Segoe UI, sans-serif";
     ctx.fillText(`RANGE ${getCalibrationTemperatureRangeText()}`, 278, 92);
+    ctx.fillStyle = hypsometerNodes.some((node) => node.calibrationAttempts === 0)
+      ? "#ff7551"
+      : "#d7bca2";
+    ctx.fillText(`CAL TRIES ${getCalibrationAttemptSummary()}`, 480, 91);
 
     ctx.fillStyle = "#f7e6cb";
     ctx.font = "bold 13px Segoe UI, sans-serif";
@@ -2522,6 +2649,7 @@
     seals.forEach(drawSeal);
     drawPlayer();
     drawHypsometerPrompt();
+    drawCalibrationResetPrompt();
     drawHud();
     drawOverlay();
     drawMeasurementConsole();
