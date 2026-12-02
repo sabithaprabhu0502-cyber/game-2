@@ -106,7 +106,7 @@
       width: 32, height: 34, interactionRadius: 58,
       elevation: 2.4, elevationReading: null,
       indicatorVisibility: 1,
-      activated: false, calibrated: false, calibrating: false,
+      activated: false, calibrated: false, calibrationComplete: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
       measurementAccuracy: null, measurementSelectedPosition: null,
       measurementTargetPosition: null, measured: false, result: null,
@@ -123,7 +123,7 @@
       width: 32, height: 34, interactionRadius: 58,
       elevation: 5.1, elevationReading: null,
       indicatorVisibility: 1,
-      activated: false, calibrated: false, calibrating: false,
+      activated: false, calibrated: false, calibrationComplete: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
       measurementAccuracy: null, measurementSelectedPosition: null,
       measurementTargetPosition: null, measured: false, result: null,
@@ -140,7 +140,7 @@
       width: 32, height: 34, interactionRadius: 58,
       elevation: 7.8, elevationReading: null,
       indicatorVisibility: 1,
-      activated: false, calibrated: false, calibrating: false,
+      activated: false, calibrated: false, calibrationComplete: false, calibrating: false,
       calibrationProgress: 0, measuring: false, measurementProgress: 0,
       measurementAccuracy: null, measurementSelectedPosition: null,
       measurementTargetPosition: null, measured: false, result: null,
@@ -219,6 +219,9 @@
   let targetTemperature = currentPhase.targetTemperature;
   let temperatureStability = 0;
   let comparisonVisible = false;
+  let finalMeasurementUnlocked = false;
+  let finalMeasurementComplete = false;
+  let finalMeasurementResult = null;
   let thermalWarningTimer = 0;
   let thermalWarningMessage = "";
   let lives = 3;
@@ -244,6 +247,7 @@
     hypsometerNodes.forEach((node) => {
       node.activated = false;
       node.calibrated = false;
+      node.calibrationComplete = false;
       node.calibrating = false;
       node.calibrationProgress = 0;
       node.measuring = false;
@@ -276,6 +280,9 @@
     targetTemperature = currentPhase.targetTemperature;
     temperatureStability = 0;
     comparisonVisible = false;
+    finalMeasurementUnlocked = false;
+    finalMeasurementComplete = false;
+    finalMeasurementResult = null;
     thermalWarningTimer = 0;
     thermalWarningMessage = "";
     lives = 3;
@@ -311,8 +318,29 @@
     return nearestNode;
   }
 
+  function isNearFinalMeasurementStation() {
+    const playerX = player.x + player.width / 2;
+    const playerY = player.y + player.height / 2;
+    const stationX = exit.x + exit.width / 2;
+    const stationY = exit.y + exit.height / 2;
+    return Math.hypot(playerX - stationX, playerY - stationY) <= 64;
+  }
+
   function getMovingTargetForNode(node) {
     return movingTargets.find((target) => target.nodeId === node.id);
+  }
+
+  function getNextCalibrationNode() {
+    return hypsometerNodes.find((node) => !node.calibrationComplete) || null;
+  }
+
+  function getCalibrationSequenceInstruction(node) {
+    if (!node.activated) return `ACTIVATE ${node.label}`;
+    if (!node.tube.stabilized) return `WAIT FOR ${node.label.toUpperCase()} STABILIZATION`;
+    if (temperatureStability < REQUIRED_TEMPERATURE_STABILITY) {
+      return "WAIT FOR KILN STABILITY";
+    }
+    return `CALIBRATE ${node.label}`;
   }
 
   function selectTargetForNode(node) {
@@ -347,6 +375,16 @@
 
   function interactWithNearestHypsometerNode() {
     if (gameStatus !== "playing" || player.recoveryTimer > 0) return;
+    if (finalMeasurementUnlocked &&
+        !finalMeasurementComplete &&
+        isNearFinalMeasurementStation()) {
+      const readings = hypsometerNodes.map((node) => node.elevationReading);
+      const elevationSpan = Math.max(...readings) - Math.min(...readings);
+      finalMeasurementResult = `${elevationSpan.toFixed(1)} m total elevation span`;
+      finalMeasurementComplete = true;
+      return;
+    }
+
     const node = getNearbyHypsometerNode();
     if (!node) return;
     const target = selectTargetForNode(node);
@@ -355,14 +393,19 @@
       node.activated = true;
       node.tube.active = true;
     } else if (node.tube.stabilized &&
-        !node.calibrated &&
+        !node.calibrationComplete &&
         temperatureStability >= REQUIRED_TEMPERATURE_STABILITY) {
-      node.calibrating = true;
+      if (getNextCalibrationNode() === node) {
+        node.calibrating = true;
+      }
     } else if (node.tube.stabilized &&
-        node.calibrated &&
-        !node.measured &&
-        !node.measuring) {
+        node.calibrationComplete &&
+        !node.measuring &&
+        (!node.measured || getNodeMeasurementStatus(node) === "INCORRECT")) {
       if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) return;
+      node.measured = false;
+      node.result = null;
+      node.elevationReading = null;
       node.measurementSelectedPosition = player.selectedTargetPosition;
       node.measurementTargetPosition = target.y;
       node.measurementAccuracy = getTargetPositionAccuracy(
@@ -431,6 +474,7 @@
     if (node.calibrationProgress >= 1) {
       node.calibrating = false;
       node.calibrated = true;
+      node.calibrationComplete = true;
     }
   }
 
@@ -651,6 +695,7 @@
       updateNodeCalibration(node, delta);
       updateNodeMeasurement(node, delta);
     });
+    updateFinalMeasurementState();
 
     const movingLeft = keys.has("a") || keys.has("arrowleft");
     const movingRight = keys.has("d") || keys.has("arrowright");
@@ -781,7 +826,9 @@
     }
 
     const allSealsCollected = seals.every((seal) => seal.collected);
-    if (allSealsCollected && overlapsRect(getPlayerHitbox(), exit)) {
+    if (allSealsCollected &&
+        finalMeasurementComplete &&
+        overlapsRect(getPlayerHitbox(), exit)) {
       gameStatus = "won";
     }
   }
@@ -802,6 +849,7 @@
     if (affectedNode) {
       affectedNode.calibrating = false;
       affectedNode.calibrated = false;
+      node.calibrationComplete = false;
       affectedNode.calibrationProgress = 0;
       affectedNode.measuring = false;
       affectedNode.measurementProgress = 0;
@@ -1321,13 +1369,14 @@
   function drawHypsometerPrompt() {
     const node = getNearbyHypsometerNode();
     if (!node) return;
+    if (finalMeasurementUnlocked && isNearFinalMeasurementStation()) return;
     const target = selectTargetForNode(node);
     const aimAccuracy = target
       ? getTargetPositionAccuracy(node, player.selectedTargetPosition, target.y)
       : 0;
 
     let message;
-    if (node.measured) {
+    if (node.measured && getNodeMeasurementStatus(node) === "CORRECT") {
       message = `${node.label}  ${node.result}  MEASURED`;
     } else if (node.indicatorVisibility < REQUIRED_TARGET_VISIBILITY) {
       message = `LOW VISIBILITY  ${Math.round(node.indicatorVisibility * 100)}% - WAIT`;
@@ -1341,14 +1390,19 @@
         ? "CALIBRATING"
         : "CALIBRATION PAUSED";
       message = `${node.label}  ${state}  ${Math.round(node.calibrationProgress * 100)}%`;
-    } else if (node.activated &&
-        !node.calibrated &&
-        temperatureStability < REQUIRED_TEMPERATURE_STABILITY) {
-      message = `WAIT FOR KILN STABILITY  ${Math.round(temperatureStability * 100)}%`;
-    } else if (node.calibrated) {
-      message = `I/K AIM ${Math.round(aimAccuracy * 100)}%  E MEASURE ${node.label}`;
-    } else if (node.activated) {
-      message = `E  CALIBRATE ${node.label}`;
+    } else if (node.activated && !node.calibrationComplete) {
+      const nextNode = getNextCalibrationNode();
+      if (nextNode && nextNode !== node) {
+        message = `${getCalibrationSequenceInstruction(nextNode)} FIRST`;
+      } else if (temperatureStability < REQUIRED_TEMPERATURE_STABILITY) {
+        message = `WAIT FOR KILN STABILITY  ${Math.round(temperatureStability * 100)}%`;
+      } else {
+        message = `E  CALIBRATE ${node.label}`;
+      }
+    } else if (node.calibrationComplete) {
+      message = node.measured
+        ? `E  RETAKE ${node.label}  ACC ${Math.round(node.measurementAccuracy * 100)}%`
+        : `I/K AIM ${Math.round(aimAccuracy * 100)}%  E MEASURE ${node.label}`;
     } else {
       message = `E  ACTIVATE ${node.label}`;
     }
@@ -1384,10 +1438,39 @@
     ctx.restore();
   }
 
+  function drawFinalMeasurementPrompt() {
+    if (!isNearFinalMeasurementStation()) return;
+
+    const message = getFinalStageMessage();
+    ctx.save();
+    ctx.font = "bold 10px Segoe UI, sans-serif";
+    const boxWidth = ctx.measureText(message).width + 20;
+    const x = Math.max(34, Math.min(WIDTH - 34 - boxWidth, exit.x - boxWidth - 10));
+    const y = exit.y + exit.height + 8;
+    ctx.fillStyle = "#1b1217ed";
+    ctx.fillRect(x, y, boxWidth, 25);
+    ctx.strokeStyle = finalMeasurementComplete
+      ? "#8fc6c3"
+      : finalMeasurementUnlocked
+        ? "#f3d283"
+        : "#a98569";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, boxWidth - 1, 24);
+    ctx.fillStyle = finalMeasurementComplete
+      ? "#8fc6c3"
+      : finalMeasurementUnlocked
+        ? "#ffe5bf"
+        : "#c9ab91";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(message, x + boxWidth / 2, y + 12.5);
+    ctx.restore();
+  }
+
   function getNodeMeasurementStatus(node) {
     if (!node.activated ||
         !node.tube.stabilized ||
-        !node.calibrated ||
+        !node.calibrationComplete ||
         !node.measured ||
         node.elevationReading === null) {
       return "INCOMPLETE";
@@ -1421,6 +1504,46 @@
     return Math.abs(measuredDifference - expectedDifference) <= 0.05
       ? "CORRECT"
       : "INCORRECT";
+  }
+
+  function updateFinalMeasurementState() {
+    const allCalibrated = hypsometerNodes.every((node) => node.calibrationComplete);
+    const allReadingsCaptured = hypsometerNodes.every((node) =>
+      node.measured && node.elevationReading !== null
+    );
+    const readingsAgree = allReadingsCaptured &&
+      [
+        [hypsometerNodes[0], hypsometerNodes[1]],
+        [hypsometerNodes[1], hypsometerNodes[2]],
+        [hypsometerNodes[0], hypsometerNodes[2]]
+      ].every(([first, second]) =>
+        getPairMeasurementStatus(first, second) === "CORRECT"
+      );
+
+    finalMeasurementUnlocked = allCalibrated && readingsAgree;
+    if (!finalMeasurementUnlocked) {
+      finalMeasurementComplete = false;
+      finalMeasurementResult = null;
+    }
+  }
+
+  function getFinalStageMessage() {
+    if (finalMeasurementComplete) {
+      return `FINAL MEASUREMENT COMPLETE - ${finalMeasurementResult}`;
+    }
+    if (finalMeasurementUnlocked) {
+      return "E  TAKE FINAL MEASUREMENT AT THE EXIT";
+    }
+
+    const nextCalibrationNode = getNextCalibrationNode();
+    if (nextCalibrationNode) {
+      return `SEQUENCE: ${getCalibrationSequenceInstruction(nextCalibrationNode)}`;
+    }
+    const unreadNode = hypsometerNodes.find((node) => !node.measured);
+    if (unreadNode) {
+      return `TAKE ${unreadNode.label.toUpperCase()} ELEVATION READING`;
+    }
+    return "READINGS MUST MATCH BEFORE FINAL MEASUREMENT";
   }
 
   function drawMeasurementIndicator(status, x, y) {
@@ -1601,6 +1724,22 @@
       drawMeasurementIndicator(status, panel.x + 365, rowY);
     });
 
+    ctx.strokeStyle = "#8b6653";
+    ctx.beginPath();
+    ctx.moveTo(panel.x + 22, panel.y + 307);
+    ctx.lineTo(panel.x + panel.width - 22, panel.y + 307);
+    ctx.stroke();
+    ctx.fillStyle = "#ffe5bf";
+    ctx.font = "bold 11px Segoe UI, sans-serif";
+    ctx.fillText("FINAL MEASUREMENT STAGE", panel.x + 22, panel.y + 322);
+    ctx.fillStyle = finalMeasurementComplete
+      ? "#8fc6c3"
+      : finalMeasurementUnlocked
+        ? "#f3d283"
+        : "#c9ab91";
+    ctx.font = "10px Segoe UI, sans-serif";
+    ctx.fillText(getFinalStageMessage(), panel.x + 22, panel.y + 341);
+
     ctx.fillStyle = "#a98569";
     ctx.font = "10px Segoe UI, sans-serif";
     ctx.fillText("C  close console", panel.x + 22, panel.y + panel.height - 15);
@@ -1698,7 +1837,7 @@
   }
 
   function drawExit() {
-    const unlocked = seals.every((seal) => seal.collected);
+    const unlocked = seals.every((seal) => seal.collected) && finalMeasurementComplete;
     ctx.save();
     ctx.translate(exit.x, exit.y);
     ctx.fillStyle = "#382326";
@@ -1866,7 +2005,12 @@
     ctx.textAlign = "right";
     ctx.fillStyle = "#d7bca2";
     ctx.font = "12px Segoe UI, sans-serif";
-    ctx.fillText(seals.every((seal) => seal.collected) ? "EXIT OPEN" : "EXIT LOCKED", 893, 78);
+    const exitStatus = finalMeasurementComplete
+      ? seals.every((seal) => seal.collected) ? "EXIT OPEN" : "FINAL DONE"
+      : finalMeasurementUnlocked
+        ? "FINAL READY"
+        : "FINAL LOCKED";
+    ctx.fillText(exitStatus, 893, 78);
     ctx.textAlign = "left";
   }
 
@@ -1922,6 +2066,7 @@
     drawMeasurementConsole();
     drawThermalWarning();
     drawTargetVisibilityWarning();
+    drawFinalMeasurementPrompt();
   }
 
   function frame(timestamp) {
