@@ -153,6 +153,24 @@
       }
     }
   ];
+  const movingPlatforms = [
+    {
+      id: "moving-lower-ledge", x: 130, y: 430, minX: 130, maxX: 215,
+      width: 100, height: 12, direction: 1, speed: 34,
+      previousX: 130, deltaX: 0
+    },
+    {
+      id: "moving-middle-ledge", x: 520, y: 363, minX: 450, maxX: 520,
+      width: 96, height: 12, direction: -1, speed: 28,
+      previousX: 520, deltaX: 0
+    },
+    {
+      id: "moving-upper-ledge", x: 705, y: 276, minX: 705, maxX: 760,
+      width: 96, height: 12, direction: 1, speed: 32,
+      previousX: 705, deltaX: 0
+    }
+  ];
+  const allPlatforms = platforms.concat(movingPlatforms);
   const movingTargets = hypsometerNodes.map((node, index) => {
     const shaft = shafts[index];
     const initialY = node.y + node.height / 2;
@@ -193,6 +211,45 @@
   ];
   const exit = { x: 858, y: 177, width: 25, height: 39 };
 
+  function validateMovingPlatformClearance() {
+    movingPlatforms.forEach((platform) => {
+      const sweptLeft = platform.minX;
+      const sweptRight = platform.maxX + platform.width;
+      const top = platform.y;
+      const bottom = platform.y + platform.height;
+      const riderLeft = platform.minX - player.width / 2;
+      const riderRight = platform.maxX + platform.width + player.width / 2;
+      const riderY = platform.y - player.height / 2;
+
+      hypsometerNodes.forEach((node) => {
+        const nodeX = node.x + node.width / 2;
+        const nodeY = node.y + node.height / 2;
+        const distanceX = nodeX < sweptLeft
+          ? sweptLeft - nodeX
+          : nodeX > sweptRight
+            ? nodeX - sweptRight
+            : 0;
+        const distanceY = nodeY < top
+          ? top - nodeY
+          : nodeY > bottom
+            ? nodeY - bottom
+            : 0;
+        const riderDistanceX = nodeX < riderLeft
+          ? riderLeft - nodeX
+          : nodeX > riderRight
+            ? nodeX - riderRight
+            : 0;
+        if (distanceX * distanceX + distanceY * distanceY <=
+              node.interactionRadius * node.interactionRadius ||
+            riderDistanceX * riderDistanceX +
+              (nodeY - riderY) * (nodeY - riderY) <=
+            node.interactionRadius * node.interactionRadius) {
+          throw new Error(`${platform.id} overlaps ${node.label}'s interaction zone`);
+        }
+      });
+    });
+  }
+
   const keys = new Set();
   const player = {
     x: 65,
@@ -212,6 +269,7 @@
     selectedTargetPosition: null,
     sprite: { state: "idle", frame: 0, timer: 0 }
   };
+  validateMovingPlatformClearance();
   let gameStatus = "playing";
   let currentPhase = PHASES[0];
   let phaseTime = 0;
@@ -271,6 +329,12 @@
       const node = hypsometerNodes[index];
       target.y = node.y + node.height / 2;
       target.direction = index % 2 === 0 ? 1 : -1;
+    });
+    movingPlatforms.forEach((platform, index) => {
+      platform.direction = index === 1 ? -1 : 1;
+      platform.x = platform.direction > 0 ? platform.minX : platform.maxX;
+      platform.previousX = platform.x;
+      platform.deltaX = 0;
     });
     seals.forEach((seal) => { seal.collected = false; });
     gameStatus = "playing";
@@ -641,6 +705,18 @@
     });
   }
 
+  function updateMovingPlatforms(delta) {
+    movingPlatforms.forEach((platform) => {
+      platform.previousX = platform.x;
+      platform.x += platform.direction * platform.speed * delta;
+      if (platform.x < platform.minX || platform.x > platform.maxX) {
+        platform.x = Math.max(platform.minX, Math.min(platform.maxX, platform.x));
+        platform.direction *= -1;
+      }
+      platform.deltaX = platform.x - platform.previousX;
+    });
+  }
+
   function updateMovingTargets(delta) {
     movingTargets.forEach((target) => {
       target.y += target.direction * target.speed * delta;
@@ -687,6 +763,7 @@
     updatePhase(delta);
     updateKilnTemperature(delta);
     updateThermalCracks(delta);
+    updateMovingPlatforms(delta);
     updateMovingTargets(delta);
     updateFog(delta);
     updateTargetVisibility(delta);
@@ -696,6 +773,13 @@
       updateNodeMeasurement(node, delta);
     });
     updateFinalMeasurementState();
+
+    if (player.grounded) {
+      const supportingPlatform = movingPlatforms.find(
+        (platform) => platform.id === player.landedOn
+      );
+      if (supportingPlatform) player.x += supportingPlatform.deltaX;
+    }
 
     const movingLeft = keys.has("a") || keys.has("arrowleft");
     const movingRight = keys.has("d") || keys.has("arrowright");
@@ -748,7 +832,7 @@
     const currentHitbox = getPlayerHitbox();
     let landingPlatform = null;
     let nearestLandingDistance = Infinity;
-    for (const platform of platforms) {
+    for (const platform of allPlatforms) {
       const platformBounds = {
         left: platform.x,
         top: platform.y,
@@ -1069,6 +1153,31 @@
       ctx.strokeStyle = "#edb77b75";
       ctx.lineWidth = 1;
       ctx.strokeRect(platform.x + 0.5, platform.y + 0.5, platform.width - 1, platform.height - 1);
+    });
+  }
+
+  function drawMovingPlatforms() {
+    movingPlatforms.forEach((platform) => {
+      const surface = ctx.createLinearGradient(
+        0,
+        platform.y,
+        0,
+        platform.y + platform.height
+      );
+      surface.addColorStop(0, "#e5aa68");
+      surface.addColorStop(0.35, "#aa6342");
+      surface.addColorStop(1, "#573430");
+      ctx.fillStyle = surface;
+      ctx.fillRect(platform.x, platform.y, platform.width, platform.height);
+      ctx.fillStyle = "#ffe0a0";
+      ctx.fillRect(platform.x, platform.y, platform.width, 3);
+      ctx.fillStyle = "#3e2827";
+      ctx.fillRect(platform.x + 7, platform.y + platform.height - 3, platform.width - 14, 2);
+      ctx.fillStyle = "#f4d28c";
+      ctx.beginPath();
+      ctx.arc(platform.x + 7, platform.y + 6, 1.5, 0, Math.PI * 2);
+      ctx.arc(platform.x + platform.width - 7, platform.y + 6, 1.5, 0, Math.PI * 2);
+      ctx.fill();
     });
   }
 
@@ -2051,6 +2160,7 @@
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     drawBackground();
     drawPlatforms();
+    drawMovingPlatforms();
     drawThermalCracks();
     drawPotteryObjects();
     drawHypsometerNodes();
