@@ -11,11 +11,14 @@
   const HORIZONTAL_ACCELERATION = 1600;
   const HORIZONTAL_FRICTION = 1900;
   const JUMP_FORCE = -760;
+  const KILN_TEMPERATURE_MIN = 600;
+  const KILN_TEMPERATURE_MAX = 1050;
+  const REQUIRED_TEMPERATURE_STABILITY = 0.72;
   const PHASES = [
-    { name: "WARMING", duration: 5, color: "#f29b55" },
-    { name: "FIRING", duration: 4, color: "#ff634b" },
-    { name: "COOLING", duration: 5, color: "#8fc6c3" },
-    { name: "READY", duration: 3, color: "#f3d283" }
+    { name: "WARMING", duration: 5, color: "#f29b55", targetTemperature: 780 },
+    { name: "FIRING", duration: 4, color: "#ff634b", targetTemperature: 930 },
+    { name: "COOLING", duration: 5, color: "#8fc6c3", targetTemperature: 700 },
+    { name: "READY", duration: 3, color: "#f3d283", targetTemperature: 760 }
   ];
   const SPRITE_ANIMATIONS = {
     idle: {
@@ -137,6 +140,9 @@
   let gameStatus = "playing";
   let currentPhase = PHASES[0];
   let phaseTime = 0;
+  let currentTemperature = 650;
+  let targetTemperature = currentPhase.targetTemperature;
+  let temperatureStability = 0;
   let lives = 3;
   let lastFrame = 0;
   let animationTime = 0;
@@ -172,6 +178,9 @@
     gameStatus = "playing";
     currentPhase = PHASES[0];
     phaseTime = 0;
+    currentTemperature = 650;
+    targetTemperature = currentPhase.targetTemperature;
+    temperatureStability = 0;
     lives = 3;
   }
 
@@ -212,7 +221,9 @@
     if (!node.activated) {
       node.activated = true;
       node.tube.active = true;
-    } else if (node.tube.stabilized && !node.calibrated) {
+    } else if (node.tube.stabilized &&
+        !node.calibrated &&
+        temperatureStability >= REQUIRED_TEMPERATURE_STABILITY) {
       node.calibrated = true;
     } else if (node.tube.stabilized && node.calibrated && !node.measured) {
       node.measured = true;
@@ -350,13 +361,22 @@
       phaseTime -= currentPhase.duration;
       const currentIndex = PHASES.indexOf(currentPhase);
       currentPhase = PHASES[(currentIndex + 1) % PHASES.length];
+      targetTemperature = currentPhase.targetTemperature;
     }
+  }
+
+  function updateKilnTemperature(delta) {
+    const response = 1 - Math.exp(-0.9 * delta);
+    currentTemperature += (targetTemperature - currentTemperature) * response;
+    const temperatureError = Math.abs(targetTemperature - currentTemperature);
+    temperatureStability = Math.max(0, Math.min(1, 1 - temperatureError / 100));
   }
 
   function update(delta) {
     animationTime += delta;
     if (gameStatus !== "playing") return;
     updatePhase(delta);
+    updateKilnTemperature(delta);
     hypsometerNodes.forEach((node) => updateHypsometerTube(node.tube, delta));
 
     const movingLeft = keys.has("a") || keys.has("arrowleft");
@@ -621,7 +641,14 @@
         ctx.lineTo(dialX + Math.cos(angle) * 11, dialY + Math.sin(angle) * 11);
         ctx.stroke();
       }
-      const needleAngle = Math.PI * 0.8 + station.value * Math.PI * 1.4;
+      const stationValue = station.id === "temperature"
+        ? Math.max(0, Math.min(
+          1,
+          (currentTemperature - KILN_TEMPERATURE_MIN) /
+            (KILN_TEMPERATURE_MAX - KILN_TEMPERATURE_MIN)
+        ))
+        : station.value;
+      const needleAngle = Math.PI * 0.8 + stationValue * Math.PI * 1.4;
       ctx.strokeStyle = station.color;
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -640,7 +667,10 @@
       ctx.fillRect(x + 5, y + 55, width - 10, 15);
       ctx.fillStyle = station.color;
       ctx.font = "bold 8px Consolas, monospace";
-      ctx.fillText(station.reading, dialX, y + 62.5);
+      const reading = station.id === "temperature"
+        ? `${Math.round(currentTemperature)}C`
+        : station.reading;
+      ctx.fillText(reading, dialX, y + 62.5);
       ctx.textAlign = "left";
     });
   }
@@ -840,6 +870,10 @@
     } else if (node.activated && !node.tube.stabilized) {
       const state = node.tube.boiling ? "BOILING" : "STABILIZING";
       message = `${node.label}  ${state}  ${Math.round(node.tube.stabilizationProgress * 100)}%`;
+    } else if (node.activated &&
+        !node.calibrated &&
+        temperatureStability < REQUIRED_TEMPERATURE_STABILITY) {
+      message = `WAIT FOR KILN STABILITY  ${Math.round(temperatureStability * 100)}%`;
     } else if (node.calibrated) {
       message = `E  MEASURE ${node.label}`;
     } else if (node.activated) {
@@ -1011,19 +1045,53 @@
     ctx.font = "bold 14px Segoe UI, sans-serif";
     ctx.fillText(currentPhase.name, 65, 82);
 
-    const phaseWidth = 170;
+    const phaseWidth = 95;
     const phaseProgress = phaseTime / currentPhase.duration;
     ctx.fillStyle = "#513a36";
-    ctx.fillRect(178, 71, phaseWidth, 7);
+    ctx.fillRect(155, 71, phaseWidth, 7);
     ctx.fillStyle = currentPhase.color;
-    ctx.fillRect(178, 71, phaseWidth * phaseProgress, 7);
+    ctx.fillRect(155, 71, phaseWidth * phaseProgress, 7);
 
     ctx.fillStyle = "#f7e6cb";
     ctx.font = "bold 13px Segoe UI, sans-serif";
-    ctx.fillText("FIRE SEALS", 408, 66);
+    ctx.fillText(`KILN TEMP  ${Math.round(currentTemperature)} C`, 278, 62);
+    const temperatureWidth = 170;
+    const temperatureProgress = Math.max(0, Math.min(
+      1,
+      (currentTemperature - KILN_TEMPERATURE_MIN) /
+        (KILN_TEMPERATURE_MAX - KILN_TEMPERATURE_MIN)
+    ));
+    ctx.fillStyle = "#493632";
+    ctx.fillRect(278, 71, temperatureWidth, 7);
+    const temperatureGradient = ctx.createLinearGradient(278, 0, 278 + temperatureWidth, 0);
+    temperatureGradient.addColorStop(0, "#8fc6c3");
+    temperatureGradient.addColorStop(0.55, "#f3d283");
+    temperatureGradient.addColorStop(1, "#ff634b");
+    ctx.fillStyle = temperatureGradient;
+    ctx.fillRect(278, 71, temperatureWidth * temperatureProgress, 7);
+    const targetX = 278 + temperatureWidth * (
+      (targetTemperature - KILN_TEMPERATURE_MIN) /
+      (KILN_TEMPERATURE_MAX - KILN_TEMPERATURE_MIN)
+    );
+    ctx.fillStyle = "#fff1d5";
+    ctx.fillRect(targetX - 1, 69, 2, 11);
+
+    ctx.fillStyle = "#d7bca2";
+    ctx.font = "bold 9px Segoe UI, sans-serif";
+    ctx.fillText("STABILITY", 278, 87);
+    ctx.fillStyle = "#493632";
+    ctx.fillRect(337, 84, 111, 5);
+    ctx.fillStyle = temperatureStability >= REQUIRED_TEMPERATURE_STABILITY
+      ? "#8fc6c3"
+      : "#f3d283";
+    ctx.fillRect(337, 84, 111 * temperatureStability, 5);
+
+    ctx.fillStyle = "#f7e6cb";
+    ctx.font = "bold 13px Segoe UI, sans-serif";
+    ctx.fillText("FIRE SEALS", 480, 66);
     seals.forEach((seal, index) => {
       ctx.beginPath();
-      ctx.arc(493 + index * 23, 76, 7, 0, Math.PI * 2);
+      ctx.arc(565 + index * 23, 76, 7, 0, Math.PI * 2);
       ctx.fillStyle = seal.collected ? "#ffdc87" : "#61443a";
       ctx.fill();
       ctx.strokeStyle = seal.collected ? "#fff0bd" : "#b77a55";
@@ -1031,9 +1099,9 @@
     });
 
     ctx.fillStyle = "#f7e6cb";
-    ctx.fillText("POT HEALTH", 626, 66);
+    ctx.fillText("POT HEALTH", 664, 66);
     for (let i = 0; i < 3; i++) {
-      drawHeart(718 + i * 22, 76, i < lives);
+      drawHeart(755 + i * 22, 76, i < lives);
     }
 
     ctx.textAlign = "right";
