@@ -62,21 +62,21 @@
   ];
   const thermalCracks = [
     {
-      id: "lower-crack", platformId: "lower-ledge", orientation: "horizontal",
+      id: "lower-crack", platformId: "lower-ledge", nodeId: "node-a", orientation: "horizontal",
       x: 130, y: 464, minX: 118, maxX: 274, minY: 454, maxY: 475,
       speedX: 62, speedY: 16, directionX: 1, directionY: -1,
       active: false, activePhase: "FIRING", activeFrom: 0, activeUntil: 2.1,
       collisionRadius: 17
     },
     {
-      id: "middle-crack", platformId: "middle-ledge", orientation: "vertical",
+      id: "middle-crack", platformId: "middle-ledge", nodeId: "node-b", orientation: "vertical",
       x: 475, y: 375, minX: 394, maxX: 548, minY: 363, maxY: 386,
       speedX: 28, speedY: 42, directionX: -1, directionY: 1,
       active: false, activePhase: "FIRING", activeFrom: 0.9, activeUntil: 3.1,
       collisionRadius: 16
     },
     {
-      id: "upper-crack", platformId: "upper-ledge", orientation: "horizontal",
+      id: "upper-crack", platformId: "upper-ledge", nodeId: "node-c", orientation: "horizontal",
       x: 688, y: 290, minX: 650, maxX: 808, minY: 278, maxY: 300,
       speedX: 54, speedY: 20, directionX: 1, directionY: -1,
       active: false, activePhase: "FIRING", activeFrom: 1.8, activeUntil: 4,
@@ -105,7 +105,8 @@
       width: 32, height: 34, interactionRadius: 58,
       elevation: 2.4, elevationReading: null,
       activated: false, calibrated: false, calibrating: false,
-      calibrationProgress: 0, measured: false, result: null,
+      calibrationProgress: 0, measuring: false, measurementProgress: 0,
+      measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 82, heatRate: 18,
         pressureReading: 980, targetPressure: 1005, ambientPressure: 980,
@@ -119,7 +120,8 @@
       width: 32, height: 34, interactionRadius: 58,
       elevation: 5.1, elevationReading: null,
       activated: false, calibrated: false, calibrating: false,
-      calibrationProgress: 0, measured: false, result: null,
+      calibrationProgress: 0, measuring: false, measurementProgress: 0,
+      measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 96, heatRate: 19,
         pressureReading: 980, targetPressure: 1016, ambientPressure: 980,
@@ -133,7 +135,8 @@
       width: 32, height: 34, interactionRadius: 58,
       elevation: 7.8, elevationReading: null,
       activated: false, calibrated: false, calibrating: false,
-      calibrationProgress: 0, measured: false, result: null,
+      calibrationProgress: 0, measuring: false, measurementProgress: 0,
+      measured: false, result: null,
       tube: {
         active: false, temperature: 20, targetTemperature: 108, heatRate: 20,
         pressureReading: 980, targetPressure: 1032, ambientPressure: 980,
@@ -164,6 +167,7 @@
     landedOn: "kiln-floor",
     facing: 1,
     invulnerable: 0,
+    recoveryTimer: 0,
     sprite: { state: "idle", frame: 0, timer: 0 }
   };
   let gameStatus = "playing";
@@ -173,6 +177,8 @@
   let targetTemperature = currentPhase.targetTemperature;
   let temperatureStability = 0;
   let comparisonVisible = false;
+  let thermalWarningTimer = 0;
+  let thermalWarningMessage = "";
   let lives = 3;
   let lastFrame = 0;
   let animationTime = 0;
@@ -187,6 +193,7 @@
     player.landedOn = "kiln-floor";
     player.facing = 1;
     player.invulnerable = 0;
+    player.recoveryTimer = 0;
     player.sprite.state = "idle";
     player.sprite.frame = 0;
     player.sprite.timer = 0;
@@ -195,6 +202,8 @@
       node.calibrated = false;
       node.calibrating = false;
       node.calibrationProgress = 0;
+      node.measuring = false;
+      node.measurementProgress = 0;
       node.measured = false;
       node.result = null;
       node.elevationReading = null;
@@ -215,6 +224,8 @@
     targetTemperature = currentPhase.targetTemperature;
     temperatureStability = 0;
     comparisonVisible = false;
+    thermalWarningTimer = 0;
+    thermalWarningMessage = "";
     lives = 3;
   }
 
@@ -223,6 +234,7 @@
       restart();
       return;
     }
+    if (player.recoveryTimer > 0) return;
     if (player.grounded) {
       player.velocityY = JUMP_FORCE;
       player.grounded = false;
@@ -248,7 +260,7 @@
   }
 
   function interactWithNearestHypsometerNode() {
-    if (gameStatus !== "playing") return;
+    if (gameStatus !== "playing" || player.recoveryTimer > 0) return;
     const node = getNearbyHypsometerNode();
     if (!node) return;
 
@@ -259,10 +271,12 @@
         !node.calibrated &&
         temperatureStability >= REQUIRED_TEMPERATURE_STABILITY) {
       node.calibrating = true;
-    } else if (node.tube.stabilized && node.calibrated && !node.measured) {
-      node.measured = true;
-      node.result = `${node.tube.pressureReading.toFixed(1)} hPa`;
-      node.elevationReading = node.elevation;
+    } else if (node.tube.stabilized &&
+        node.calibrated &&
+        !node.measured &&
+        !node.measuring) {
+      node.measuring = true;
+      node.measurementProgress = 0;
     }
   }
 
@@ -322,6 +336,23 @@
     if (node.calibrationProgress >= 1) {
       node.calibrating = false;
       node.calibrated = true;
+    }
+  }
+
+  function updateNodeMeasurement(node, delta) {
+    if (!node.measuring) return;
+    if (!node.calibrated || !node.tube.stabilized) {
+      node.measuring = false;
+      node.measurementProgress = 0;
+      return;
+    }
+
+    node.measurementProgress = Math.min(1, node.measurementProgress + delta / 1.1);
+    if (node.measurementProgress >= 1) {
+      node.measuring = false;
+      node.measured = true;
+      node.result = `${node.tube.pressureReading.toFixed(1)} hPa`;
+      node.elevationReading = node.elevation;
     }
   }
 
@@ -447,19 +478,25 @@
 
   function update(delta) {
     animationTime += delta;
+    thermalWarningTimer = Math.max(0, thermalWarningTimer - delta);
     if (gameStatus !== "playing") return;
+    player.recoveryTimer = Math.max(0, player.recoveryTimer - delta);
     updatePhase(delta);
     updateKilnTemperature(delta);
     updateThermalCracks(delta);
     hypsometerNodes.forEach((node) => {
       updateHypsometerTube(node.tube, delta);
       updateNodeCalibration(node, delta);
+      updateNodeMeasurement(node, delta);
     });
 
     const movingLeft = keys.has("a") || keys.has("arrowleft");
     const movingRight = keys.has("d") || keys.has("arrowright");
-    const direction = Number(movingRight) - Number(movingLeft);
-    if (direction !== 0) {
+    const recovering = player.recoveryTimer > 0;
+    const direction = recovering ? 0 : Number(movingRight) - Number(movingLeft);
+    if (recovering) {
+      player.velocityX = 0;
+    } else if (direction !== 0) {
       player.velocityX = moveTowards(
         player.velocityX,
         direction * PLAYER_SPEED,
@@ -552,7 +589,7 @@
     }
     if (player.invulnerable === 0) {
       const playerHitbox = getPlayerHitbox();
-      const hitThermalCrack = thermalCracks.some((crack) => {
+      const hitThermalCrack = thermalCracks.find((crack) => {
         if (!crack.active) return false;
         const closestX = Math.max(playerHitbox.left, Math.min(crack.x, playerHitbox.right));
         const closestY = Math.max(playerHitbox.top, Math.min(crack.y, playerHitbox.bottom));
@@ -562,7 +599,7 @@
           crack.collisionRadius * crack.collisionRadius;
       });
       if (hitThermalCrack) {
-        loseLife();
+        handleThermalCrackHit(hitThermalCrack);
         return;
       }
     }
@@ -585,6 +622,37 @@
     if (allSealsCollected && overlapsRect(getPlayerHitbox(), exit)) {
       gameStatus = "won";
     }
+  }
+
+  function handleThermalCrackHit(crack) {
+    let interruptedMeasurement = false;
+    hypsometerNodes.forEach((node) => {
+      if (!node.measuring) return;
+      node.measuring = false;
+      node.measurementProgress = 0;
+      interruptedMeasurement = true;
+    });
+
+    const affectedNode = hypsometerNodes.find((node) => node.id === crack.nodeId);
+    if (affectedNode) {
+      affectedNode.calibrating = false;
+      affectedNode.calibrated = false;
+      affectedNode.calibrationProgress = 0;
+      affectedNode.measuring = false;
+      affectedNode.measurementProgress = 0;
+      affectedNode.measured = false;
+      affectedNode.result = null;
+      affectedNode.elevationReading = null;
+    }
+
+    const nodeLabel = affectedNode ? affectedNode.label.toUpperCase() : "KILN";
+    thermalWarningMessage = interruptedMeasurement
+      ? `MEASUREMENT INTERRUPTED - ${nodeLabel} CALIBRATION RESET`
+      : `${nodeLabel} CALIBRATION RESET`;
+    thermalWarningTimer = 1.5;
+    keys.clear();
+    loseLife();
+    player.recoveryTimer = 1.25;
   }
 
   function loseLife() {
@@ -999,6 +1067,8 @@
     } else if (node.activated && !node.tube.stabilized) {
       const state = node.tube.boiling ? "BOILING" : "STABILIZING";
       message = `${node.label}  ${state}  ${Math.round(node.tube.stabilizationProgress * 100)}%`;
+    } else if (node.measuring) {
+      message = `${node.label}  MEASURING  ${Math.round(node.measurementProgress * 100)}%`;
     } else if (node.calibrating) {
       const state = temperatureStability >= REQUIRED_TEMPERATURE_STABILITY
         ? "CALIBRATING"
@@ -1072,6 +1142,7 @@
       CORRECT: "#8fc6c3",
       INCORRECT: "#ff7551",
       INCOMPLETE: "#f3d283",
+      MEASURING: "#f3d283",
       STABLE: "#8fc6c3",
       SETTLING: "#f3d283"
     };
@@ -1152,7 +1223,9 @@
 
     hypsometerNodes.forEach((node, index) => {
       const rowY = panel.y + 128 + index * 24;
-      const status = getNodeMeasurementStatus(node);
+      const status = node.measuring
+        ? `MEASURING ${Math.round(node.measurementProgress * 100)}%`
+        : getNodeMeasurementStatus(node);
       ctx.fillStyle = "#f7e6cb";
       ctx.font = "bold 11px Segoe UI, sans-serif";
       ctx.fillText(node.label, panel.x + 22, rowY);
@@ -1214,6 +1287,37 @@
     ctx.fillStyle = "#a98569";
     ctx.font = "10px Segoe UI, sans-serif";
     ctx.fillText("C  close console", panel.x + 22, panel.y + panel.height - 15);
+  }
+
+  function drawThermalWarning() {
+    if (thermalWarningTimer <= 0) return;
+
+    const warning = { x: 210, y: 105, width: 540, height: 54 };
+    ctx.save();
+    ctx.fillStyle = "#351411ed";
+    ctx.fillRect(warning.x, warning.y, warning.width, warning.height);
+    ctx.strokeStyle = "#ff7551";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(warning.x + 1, warning.y + 1, warning.width - 2, warning.height - 2);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ffd1aa";
+    ctx.font = "bold 11px Segoe UI, sans-serif";
+    ctx.fillText(`THERMAL SHOCK - ${thermalWarningMessage}`, WIDTH / 2, warning.y + 16);
+
+    const recoveryProgress = Math.max(0, Math.min(1, player.recoveryTimer / 1.25));
+    ctx.fillStyle = "#6d3930";
+    ctx.fillRect(warning.x + 18, warning.y + 34, warning.width - 36, 6);
+    ctx.fillStyle = "#ff9a67";
+    ctx.fillRect(warning.x + 18, warning.y + 34, (warning.width - 36) * recoveryProgress, 6);
+    ctx.fillStyle = "#f3d7c2";
+    ctx.font = "9px Segoe UI, sans-serif";
+    ctx.fillText(
+      player.recoveryTimer > 0 ? "RECOVERING - MOVEMENT LOCKED" : "RECOVERY COMPLETE",
+      WIDTH / 2,
+      warning.y + 47
+    );
+    ctx.restore();
   }
 
   function drawSeal(seal, index) {
@@ -1471,6 +1575,7 @@
     drawHud();
     drawOverlay();
     drawMeasurementConsole();
+    drawThermalWarning();
   }
 
   function frame(timestamp) {
